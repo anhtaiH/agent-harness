@@ -34,7 +34,8 @@ Define the expected behavior after the task.
 
 ## Verification
 
-- Required checks:
+- Required check: {{VERIFY_COMMAND}}
+- Expected exit: {{VERIFY_EXIT}}
 - Optional checks:
 - Visual/manual checks:
 

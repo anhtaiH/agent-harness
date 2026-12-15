@@ -1,19 +1,15 @@
 # Agent Harness
 
-Agent Harness is a portable, local control plane for agentic engineering — a meta-harness you install once per machine, on top of the coding agents you already use. It gives Claude Code, Codex, Cursor, opencode, and pi the same task packets, worktrees, evidence gate, policy guardrails, memory inbox, draft-only PR review flow, and connector-write guardrails, without touching your work repo's tracked files.
+Agent Harness gives coding agents a shared local record of a task, its changes, reviews and verification. It works with Codex, Claude Code, Cursor, opencode and pi. Each client keeps its own permissions.
 
-It is built for engineers who cannot (or should not) add harness config to their employer's repo: everything lives in `~/.agent-harness/<workspace>/` plus small, reversible, marker-delimited edits to your own user-level tool config.
-
-It is **not** an agent and not a service: it runs no models, hosts nothing, and only wraps the coding agents you already run.
-
-**Mental model.** You install once per machine. The **source repo** (this repo) is copied into a **runtime** (`~/.agent-harness/<workspace>/`) that holds all mutable state (tasks, evidence, memory, metrics). **Adapters** are small reversible edits telling each coding tool the runtime exists. **Gates** are hook scripts in the runtime that every tool calls (proven by `verify-gates`). **Orchestration** drives multi-role runs over a task. Layers: [docs/architecture.md](docs/architecture.md); diagrams: [docs/how-it-works.md](docs/how-it-works.md).
+Setup copies the software to `~/.agent-harness/<workspace>/`. Task records and memory stay there. The installer connects your coding clients without adding tracked configuration to the project.
 
 ## Install (give this to your agent)
 
 The install interface is a prompt. Paste this into whichever coding agent you trust with shell access:
 
 ```text
-Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.3.1/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
+Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.3.2/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
 ```
 
 The agent is the interface; deterministic scripts do the work. [INSTALL.md](INSTALL.md) walks the agent through preflight, `setup --yes --json`, verification, a smoke task, and the rollback command.
@@ -21,9 +17,9 @@ The agent is the interface; deterministic scripts do the work. [INSTALL.md](INST
 ### Install (human, direct)
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup            # interactive
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes      # unattended
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --workspace my-product --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup            # interactive
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --yes      # unattended
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --workspace my-product --yes
 ```
 
 Setup detects the current git repo and platform, creates a runtime under `~/.agent-harness/<workspace>/`, installs the credential-free engineering toolchain, copies a self-contained source bundle, creates shims, generates a repo profile, installs app adapters for the tools it finds, and runs `doctor`. Use `setup --dry-run --json` to inspect every package action, or `--toolchain none` to opt out.
@@ -51,14 +47,14 @@ agent-harness verify-gates
 
 ## Autonomous orchestration
 
-For work you want done end-to-end rather than steered, the harness ships a deterministic conductor in the shape of OpenAI's Symphony spec and Gas Town-style role fleets, with Sol-led dynamic decomposition:
+Name a command that tests the requested change. The conductor can run independent reviews and resume interrupted work. Codex uses the settings in its default configuration directory unless you override them.
 
 ```bash
-harness start --prompt "Fix ENG-123" --risk yellow
-harness orchestrate run latest
+agent-harness start --prompt "Fix the parser" --risk yellow --verify-cmd 'python3 -m unittest tests.test_parser'
+agent-harness orchestrate run latest
 ```
 
-A planner agent decomposes the packet into role steps (researcher → worker → QA → reviewer [+ security on risky tasks] → synthesizer); the conductor executes them from a file-based ledger with hard gates between transitions — QA must report `PASS`, the reviewer must `APPROVE`, security must find nothing blocking — bounded fix loops on failure, parallel read-only lanes, one writer at a time, and a crash-safe resume. Codex runs use recorded role-aware Sol/Terra/Luna routes and escalate retries to Sol; other peer clients are unchanged. Success ends in doctor-validated evidence and `finish_task`; exhausted budgets end `blocked` with a report instead of a forced finish. See [docs/orchestration.md](docs/orchestration.md).
+The latest result for the required command must match the final checkout. A QA report, an unrelated success or a pass from before an edit cannot replace it. For expected failures, set `--verify-exit` when you start the task. See [orchestration and verification](docs/orchestration.md).
 
 ## Tool support
 
@@ -83,7 +79,7 @@ The default remains the compact profile. To give Codex access to all 31 tools an
 
 The nine queries are `agent_capabilities`, `external_write_doctor`, `external_write_status`, `memory_query`, `orchestrate_status`, `read_artifact`, `review_status`, `self_check` and `status`. These can read local task data. Some also refresh local reports.
 
-The installer writes ten approval entries for compatibility with existing configurations. The tenth entry, `pr_review_status`, has no effect because the server does not expose a tool with that name.
+New installations omit the unused `pr_review_status` entry. Older settings can contain it. It has no effect on the current server.
 
 Keep personal settings outside managed blocks. Use `upgrade --no-adapters` to preserve your client files exactly. If Codex reports conflicting tables or incomplete markers, check the affected section before retrying.
 
@@ -111,7 +107,7 @@ agent-harness retro           # friction report: forced finishes, top gate denia
 agent-harness clean           # prune old finished tasks/backups under a retention policy (--dry-run first)
 agent-harness open            # dashboard
 agent-harness examples        # prompt ideas
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 upgrade # refresh from this immutable release
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 upgrade # refresh from this immutable release
 agent-harness uninstall       # removes runtime and restores adapters by default (--keep-adapters to opt out)
 agent-harness uninstall --remove-owned-tools # also remove only receipt-owned toolchain installs
 ```
@@ -141,7 +137,6 @@ Playwright is deliberately lazy: `agent-harness playwright -- <playwright-mcp ar
 - [Best Practices](docs/best-practices.md)
 - [Security](docs/security.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Research Notes](docs/research-notes.md)
 - [Product Principles](docs/product-principles.md)
 
 ## Development

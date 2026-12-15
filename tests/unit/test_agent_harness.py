@@ -315,10 +315,9 @@ class AgentHarnessRegressionTests(unittest.TestCase):
             self.assertIn('model = "personal"', enabled)
             self.assertIn('default_tools_approval_mode = "prompt"', enabled)
             self.assertIn('AGENT_HARNESS_MCP_PROFILE = "legacy"', enabled)
-            self.assertEqual(enabled.count('approval_mode = "approve"'), 10)
-            approvals = set(agent_harness.CODEX_QUERY_TOOLS)
-            self.assertEqual(approvals - set(agent_harness.MCP_LEGACY_TOOLS), {"pr_review_status"})
-            self.assertEqual(len(approvals.intersection(agent_harness.MCP_LEGACY_TOOLS)), 9)
+            self.assertEqual(enabled.count('approval_mode = "approve"'), 9)
+            self.assertLessEqual(set(agent_harness.CODEX_QUERY_TOOLS), set(agent_harness.MCP_LEGACY_TOOLS))
+            self.assertNotIn(".tools.pr_review_status]", enabled)
             self.assertIn(".tools.read_artifact]", enabled)
             self.assertNotIn(".tools.run_check]", enabled)
             self.assertNotIn(".tools.agent_run]", enabled)
@@ -523,54 +522,25 @@ class AgentHarnessRegressionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["ok"])
 
-    def test_codex_route_policy_is_role_risk_and_attempt_aware(self):
-        cases = [
-            ("planner", "auto", 0, "gpt-5.6-sol", "max", "planner"),
-            ("researcher", "auto", 0, "gpt-5.6-luna", "max", "routine"),
-            ("worker", "yellow", 0, "gpt-5.6-luna", "max", "routine"),
-            ("qa", "green", 0, "gpt-5.6-luna", "max", "routine"),
-            ("synthesizer", "medium", 0, "gpt-5.6-luna", "max", "routine"),
-            ("reviewer", "green", 0, "gpt-5.6-terra", "high", "review"),
-            ("security", "yellow", 0, "gpt-5.6-terra", "max", "security"),
-            ("worker", "red", 0, "gpt-5.6-sol", "max", "high-risk"),
-            ("reviewer", "critical", 0, "gpt-5.6-sol", "max", "high-risk"),
-            ("worker", "green", 1, "gpt-5.6-sol", "max", "retry-escalation"),
-        ]
-        for role, risk, prior_attempts, model, effort, reason in cases:
-            with self.subTest(role=role, risk=risk, prior_attempts=prior_attempts):
-                route = agent_harness.resolve_codex_route(
-                    role, risk, prior_attempts=prior_attempts
-                )
-                self.assertEqual(route["model"], model)
-                self.assertEqual(route["reasoning_effort"], effort)
-                self.assertEqual(route["reason"], reason)
-                self.assertEqual(route["attempt"], prior_attempts + 1)
-                self.assertEqual(route["speed"], "standard")
-
-        override = agent_harness.resolve_codex_route(
-            "worker",
-            "critical",
-            model="gpt-5.6-luna",
-            reasoning_effort="high",
-            fast=True,
-        )
-        self.assertEqual(
-            (override["model"], override["reasoning_effort"], override["speed"]),
-            ("gpt-5.6-luna", "high", "fast"),
-        )
-        self.assertEqual(override["reason"], "explicit-override")
-        fast_args = agent_harness.codex_exec_args(
-            Path("final.md"), "fast probe", override
-        )
-        self.assertIn("features.fast_mode=true", fast_args)
-        self.assertIn('service_tier="fast"', fast_args)
-
+    def test_codex_inherits_client_defaults_and_accepts_explicit_model_ids(self):
+        args = agent_harness.codex_exec_args
+        route = agent_harness.resolve_codex_route
+        for attempt in (0, 1):
+            default = route("reviewer", "red", prior_attempts=attempt)
+            self.assertEqual(default["attempt"], attempt + 1)
+            self.assertEqual(args(Path("out"), "task", default), ["exec", "--output-last-message", "out", "task"])
+        override = route("qa", "green", model="example/new-model", fast=True)
+        flags = args(Path("out"), "task", override)
+        self.assertIn("example/new-model", flags)
+        self.assertIn("features.fast_mode=true", flags)
+        self.assertIn('service_tier="fast"', flags)
+        effort = args(Path("out"), "task", route("worker", "red", reasoning_effort="high"))
+        self.assertNotIn("--model", effort)
+        self.assertIn('model_reasoning_effort="high"', effort)
         with self.assertRaises(agent_harness.HarnessError):
-            agent_harness.resolve_codex_route("worker", "green", model="unknown")
+            route("worker", "green", model="--help")
         with self.assertRaises(agent_harness.HarnessError):
-            agent_harness.resolve_codex_route(
-                "worker", "green", reasoning_effort="ultra"
-            )
+            route("worker", "green", reasoning_effort="ultra")
 
     def test_agent_run_dry_run_records_codex_route_only_for_codex(self):
         runtime = self.root / "runtime"
@@ -614,12 +584,9 @@ class AgentHarnessRegressionTests(unittest.TestCase):
         codex_meta = agent_harness.load_json(
             task / "agent-runs" / "codex-route-probe" / "metadata.json", {}
         )
-        self.assertEqual(codex_meta["route"]["model"], "gpt-5.6-luna")
-        self.assertIn("--model", codex_meta["command"])
-        self.assertIn(
-            "model_reasoning_effort=\"max\"", codex_meta["command"]
-        )
-        self.assertIn("features.fast_mode=false", codex_meta["command"])
+        self.assertEqual(codex_meta["route"]["reason"], "client-default")
+        self.assertNotIn("--model", codex_meta["command"])
+        self.assertNotIn("-c", codex_meta["command"])
 
         claude_meta = agent_harness.load_json(
             task / "agent-runs" / "claude-route-probe" / "metadata.json", {}

@@ -151,45 +151,15 @@ node "$ROOT/tests/mcp_profile_benchmark.mjs" >/dev/null
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" upgrade --dry-run --json >/dev/null
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" uninstall --restore-adapters --dry-run --json >/dev/null
 
-# Orchestration conductor: dynamic plan, gated dry-run to autonomous finish
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "Orchestrated demo task" --task-id orch-task --risk red --mode run --json >/dev/null
-orch_plan_out="$("$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate plan orch-task --dry-run --json)"
+# Rehearsals only write a preview. The unit tests exercise the real conductor with simulated peer replies.
+"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "Plan preview" --task-id orch-task --risk red --json >/dev/null
+orch_plan_out="$("$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate plan orch-task --agent codex --dry-run --json)"
 echo "$orch_plan_out" | grep -q '"security-review"'
-echo "$orch_plan_out" | grep -q '"model": "gpt-5.6-sol"'  # planner route is observable in dry-run output
-# With the finish knob, the deterministic path runs all the way to finish
-AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run orch-task --dry-run --json | grep -q '"finished": true'
-test -f "$RUNTIME/tasks/orch-task/orchestration/ledger.jsonl"
-grep -q "run-complete" "$RUNTIME/tasks/orch-task/orchestration/ledger.jsonl"
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate status orch-task | grep '"plan"' >/dev/null
-# A plain dry run is a rehearsal: it must NOT finish or write the real evidence.md
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "Rehearsal task" --task-id orch-rehearse --risk green --mode run --json >/dev/null
-rehearse_out="$("$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run orch-rehearse --dry-run --json)"
-echo "$rehearse_out" | grep -q '"finished": false'
-echo "$rehearse_out" | grep -q '"model": "gpt-5.6-luna"'
-echo "$rehearse_out" | grep -q '"model": "gpt-5.6-terra"'
-if [ -f "$RUNTIME/tasks/orch-rehearse/evidence.md" ]; then
-  echo "dry-run rehearsal must not write the real evidence.md" >&2
-  exit 1
-fi
-test -f "$RUNTIME/tasks/orch-rehearse/orchestration/dry-run/evidence-preview.md"
-run_bound_python -c "import json,sys; m=json.load(open('$RUNTIME/tasks/orch-rehearse/task.json')); sys.exit(0 if m['status'] != 'finished' else 1)"
-# Fix loop recovers from a transient QA failure
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "Orchestrated fix-loop task" --task-id orch-fix --risk green --mode run --json >/dev/null
-AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 AGENT_HARNESS_ORCH_FAIL_STEPS=verify AGENT_HARNESS_ORCH_FAIL_ATTEMPTS=1 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run orch-fix --dry-run --json | grep -q '"finished": true'
-run_bound_python -c "
-import json
-events = [json.loads(line) for line in open('$RUNTIME/tasks/orch-fix/orchestration/ledger.jsonl')]
-starts = [event for event in events if event.get('event') == 'step-started' and event.get('step') == 'implement']
-assert starts[0]['route']['model'] == 'gpt-5.6-luna'
-assert starts[1]['route']['model'] == 'gpt-5.6-sol'
-assert starts[1]['route']['reason'] == 'retry-escalation'
-"
-# Persistent reviewer rejection ends blocked, never finishes
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "Orchestrated blocked task" --task-id orch-block --risk green --mode run --json >/dev/null
-if AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 AGENT_HARNESS_ORCH_FAIL_STEPS=review "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run orch-block --dry-run --max-attempts 2 --json | grep -q '"finished": true'; then
-  echo "blocked orchestration run must not finish the task" >&2
-  exit 1
-fi
+echo "$orch_plan_out" | grep -q '"reason": "client-default"'
+"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run orch-task --dry-run --json | grep -q '"finished": false'
+test -f "$RUNTIME/tasks/orch-task/orchestration/dry-run/plan.json"
+test ! -e "$RUNTIME/tasks/orch-task/orchestration/plan.json"
+test ! -e "$RUNTIME/tasks/orch-task/evidence.md"
 
 # Anti-hallucination: evidence must not fabricate PASS; strict tasks need a real check
 # (doctor exits 2 on failure; capture-then-grep so pipefail does not trip set -e)
@@ -216,20 +186,11 @@ echo "$liar_out" | grep -q '"ok": false'
 promote_file="$(ls "$RUNTIME/memory/inbox" | head -1)"
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" memory promote "$promote_file" --json | grep -q '"ok": true'
 grep -q "widget cache" "$RUNTIME/memory/claims.jsonl"
-# Conductor deterministic verify command: PASS gates finish, FAIL never finishes and ends blocked
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "verify pass" --task-id ah-vpass --risk yellow --verify-cmd "true" --json >/dev/null
-AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run ah-vpass --dry-run --json | grep -q '"finished": true'
-grep -q '"command": "true"' "$RUNTIME/tasks/ah-vpass/checks.jsonl"  # the real command was executed and recorded
-"$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "verify fail" --task-id ah-vfail --risk green --verify-cmd "false" --json >/dev/null
-for _ in 1 2 3; do
-  # a blocked/unfinished run exits non-zero by design; capture with || true
-  vfail_out="$(AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run ah-vfail --dry-run --max-attempts 1 --json || true)"
-  echo "$vfail_out" | grep -q '"finished": true' && { echo "failing verify-cmd must never finish the task" >&2; exit 1; }
-done
-echo "$vfail_out" | grep -q "retry-blocked"
-# --retry-blocked resets and is recorded
-AGENT_HARNESS_ORCH_DRYRUN_FINISH=1 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" orchestrate run ah-vfail --dry-run --retry-blocked --max-attempts 1 --json >/dev/null 2>&1 || true
-grep -q "retry-blocked" "$RUNTIME/tasks/ah-vfail/orchestration/ledger.jsonl"
+# Check the declared command and an explicitly expected negative result through the installed CLI.
+"$RUNTIME/bin/harness" start demo --prompt "Check missing input" --task-id expected-negative --risk yellow --verify-cmd "grep -q absent AGENTS.md" --verify-exit 1 --json >/dev/null
+"$RUNTIME/bin/harness" run-check --json expected-negative | grep -q '"ok": true'
+"$RUNTIME/bin/harness" evidence write expected-negative --summary "Checked missing input." --json >/dev/null
+"$RUNTIME/bin/harness" finish expected-negative --json | grep -q '"ok": true'
 # Atomic writes leave no temp files behind
 if ls "$RUNTIME"/tasks/*/.task.json.tmp-* >/dev/null 2>&1; then echo "atomic write left temp files" >&2; exit 1; fi
 # Concurrency: a second conductor cannot acquire a held run lock

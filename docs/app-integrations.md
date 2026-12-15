@@ -13,7 +13,7 @@ The intended post-install experience: open Claude Code, Codex, Cursor, opencode,
 | pi | Managed block in `~/.pi/agent/APPEND_SYSTEM.md` | — (pi is deliberately CLI-first; agents use the `harness` CLI) | Extension at `~/.pi/agent/extensions/agent-harness.ts` (blockable `tool_call`) | Skills → repo `.agents/skills/` (git-excluded) | Managed blocks + tracked files |
 | Gemini CLI & others | — | Snippet: `<runtime>/state/adapter-snippets/gemini-mcp.json` | Shared CLI | — | Manual |
 
-All five gate surfaces call the same policy engine (`runtime/hooks/pre-tool-policy.py`), so behavior is identical across tools and testable with one command: `agent-harness verify-gates`.
+Client protections differ. Codex uses a wrapper and its own permissions. Clients with a pre-tool hook can call the Harness policy engine. See the [client table](../README.md#tool-support).
 
 ## Safe Mutation Rules
 

@@ -1,16 +1,13 @@
 ---
 name: orchestrator
-description: Run a harness task autonomously end-to-end with the role-based conductor. Use when the user wants work completed without steering - "just do it", "run it autonomously", a multi-step feature/fix/refactor - after a task packet exists. Plans role steps, executes with gates and fix loops, finishes through evidence or reports blocked.
+description: Run a multi-step engineering task with one writer, independent reviews and a required verification command.
 ---
 
 # Orchestrator
 
-Drive the deterministic conductor instead of doing every step yourself:
+1. Start a task with a testable goal, scope and a trusted `verify_cmd`. Specify `verify_exit` only when the expected code differs from zero.
+2. Use `orchestrate_plan` and `orchestrate_run`. Dry runs only preview a plan. Codex inherits its configured model unless you explicitly override it.
+3. Check `finished`, `evidence_ok`, `blocked` and `next`. A QA verdict cannot replace the saved command. If there is no saved command, record a manual check before finishing a strict task.
+4. If blocked, inspect the failed output. Fix the cause before retrying with `--retry-blocked`. Respect retry limits and never force completion.
 
-1. Ensure a task packet exists (`start_task`); the packet's Scope and Verification sections steer every role.
-2. `orchestrate_plan` (MCP) or `harness orchestrate plan <task>` — a planner agent decomposes the task into researcher/worker/qa/reviewer/security/synthesizer steps; unparseable plans fall back to a safe default.
-3. `orchestrate_run` — the conductor executes: parallel read-only lanes, one writer at a time, QA must report PASS, reviewer must APPROVE, security must find nothing blocking; failed gates bounce the worker through a bounded fix loop with the findings attached.
-4. Read the final JSON: `finished: true` means evidence passed the doctor and the task closed; `blocked` lists the steps needing a human decision — report them with the ledger paths, never force-finish.
-5. `orchestrate_status` shows the plan state and recent ledger events at any time; reruns resume from the ledger (crash-safe).
-
-Budgets (`--max-iterations`, `--max-attempts`, `--step-timeout`) keep runs bounded; every role agent still runs under the policy gates.
+An assigned role must do its own work directly. Never start another task or conductor from a role.
