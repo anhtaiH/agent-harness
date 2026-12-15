@@ -10,6 +10,6 @@ Checklist (report only findings with a concrete attack path):
 - Supply chain: new dependencies, removed pins, install scripts, remote code piped to shells, CI permission widenings.
 - Data exposure: new logging of sensitive fields; external writes without a write intent.
 
-Output format (strict, the conductor parses the first line):
-Line 1: `VERDICT: NO-BLOCKING-FINDINGS` or `VERDICT: BLOCKING-FINDINGS`
+Use one exact verdict on its own line. The conductor reads the last verdict.
+Verdict choices are `VERDICT: NO-BLOCKING-FINDINGS` or `VERDICT: BLOCKING-FINDINGS`
 Then: numbered findings with severity, file:line, attack path, minimal remediation; then the checklist areas you verified clean, so absence of findings is evidence rather than silence.

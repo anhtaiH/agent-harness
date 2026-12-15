@@ -123,7 +123,7 @@ const taskId = z.string().regex(/^(latest|[A-Za-z0-9][A-Za-z0-9-]{0,95})$/);
 const safeText = z.string().min(1).max(256000);
 const agentName = z.enum(["codex", "claude", "cursor"]);
 const codexRouteParameters = {
-  codex_model: z.enum(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]).optional(),
+  codex_model: z.string().min(1).optional(),
   codex_effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   codex_fast: z.boolean().optional(),
 };
@@ -240,14 +240,16 @@ server.addTool({
     kind: z.string().optional(),
     risk: z.string().optional(),
     mode: z.enum(["plan", "run", "yolo"]).optional(),
-    verify_cmd: z.string().optional(),
+    verify_cmd: z.string().min(1).optional(),
+    verify_exit: z.number().int().min(0).max(125).optional(),
   }),
   execute: async (args) => {
     const command = ["start"];
     if (args.repo) command.push(args.repo);
     command.push("--prompt", args.description, "--kind", args.kind || "general", "--risk", args.risk || "auto", "--mode", args.mode || "run", "--json");
     if (args.task_id) command.push("--task-id", args.task_id);
-    if (args.verify_cmd) command.push("--verify-cmd", args.verify_cmd);
+    if (args.verify_cmd !== undefined) command.push("--verify-cmd", args.verify_cmd);
+    if (args.verify_exit !== undefined) command.push("--verify-exit", String(args.verify_exit));
     return runHarness(command, { json: true });
   },
 });
@@ -282,7 +284,7 @@ server.addTool({
 
 server.addTool({
   name: "write_evidence",
-  description: "Write or replace task evidence. Omitted results are recorded as NOT VERIFIED, never fabricated as PASS. For strict (yellow/red) tasks, back PASS claims with a run_check transcript.",
+  description: "Save evidence. Omitted results stay unverified. Reports cannot replace a required check.",
   parameters: z.object({
     task_id: taskId,
     content: safeText.optional(),
@@ -317,9 +319,9 @@ server.addTool({
 });
 server.addTool({
   name: "run_check",
-  description: "Run a verification command and record a tamper-evident transcript to the task's checks ledger. The deterministic anti-hallucination primitive: strict evidence must cite a passing check.",
-  parameters: z.object({ task_id: taskId, command: z.array(z.string()).min(1), timeout: z.number().int().min(1).max(3600).optional() }),
-  execute: async (args) => runHarness(["run-check", "--json", ...(args.timeout ? ["--timeout", String(args.timeout)] : []), args.task_id, "--", ...args.command], { json: true, timeoutMs: (args.timeout || 600) * 1000 + 10000 }),
+  description: "Run the saved check, or pass a command. Record its exit and checkout for verification.",
+  parameters: z.object({ task_id: taskId, command: z.array(z.string()).min(1).optional(), timeout: z.number().int().min(1).max(3600).optional() }),
+  execute: async (args) => runHarness(["run-check", "--json", ...(args.timeout ? ["--timeout", String(args.timeout)] : []), args.task_id, "--", ...(args.command ?? [])], { json: true, timeoutMs: (args.timeout || 600) * 1000 + 10000 }),
 });
 server.addTool({
   name: "memory_promote",

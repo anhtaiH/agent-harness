@@ -7,8 +7,8 @@ Available roles and when to use them:
 - `worker` (writes code): one focused implementation objective per step. Prefer 1-3 worker steps; each must name concrete files/areas.
 - `qa` (runs checks): executes the verification commands and reports PASS/FAIL with output. Always include exactly one qa step after the last worker step.
 - `reviewer` (read-only): independent scope/correctness/test review of the diff. Always include after qa.
-- `security` (read-only): security review. Include only when the task touches auth, permissions, secrets, payments, schema, infra, or the packet risk is red/critical.
-- `synthesizer` (writes task artifacts only): condenses step outputs into evidence sections. Always include as the final step.
+- `security` (read-only) reviews security after QA. Include it for yellow, red, high or critical risk and for sensitive changes.
+- `synthesizer` (writes task artifacts only): condenses step outputs into evidence sections. Use one final step that depends on all review and security steps.
 
 Rules:
 - Maximum steps: respect the limit given in the prompt.

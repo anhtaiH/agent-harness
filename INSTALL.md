@@ -11,14 +11,14 @@ A local, per-user control plane under `~/.agent-harness/<workspace>/` that gives
 1. Confirm you are inside the target git repo: `git rev-parse --show-toplevel`. If not, ask the human which repo to install for.
 2. Confirm bootstrap requirements: `node --version` (>= 20), `npm --version`, `python3 --version` (>= 3.10), `git --version`.
 3. If `~/.agent-harness/` already contains a runtime for this workspace, use the versioned `upgrade` command below; the installed shim can replay its current version but cannot acquire a newer release itself.
-4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
+4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
 
 ## Install (deterministic)
 
 Run from the repo root:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes --json
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --yes --json
 ```
 
 Notes:
@@ -31,9 +31,19 @@ Notes:
 
 ### Codex preferences
 
-Keep the default compact profile unless the user requests automatic approval for queries. With `--codex-query-approvals`, Codex sees all 31 tools and automatically approves the nine queries listed in the README. The installer also writes an inactive `pr_review_status` entry for compatibility. Other Harness tools require a prompt. Both `setup` and `upgrade` remember the choice. Use `--no-codex-query-approvals` to return to the default.
+Keep the default compact profile unless the user requests automatic approval for queries. With `--codex-query-approvals`, Codex sees all 31 tools and automatically approves the nine queries listed in the README. Other Harness tools require a prompt. Both `setup` and `upgrade` remember the choice. Use `--no-codex-query-approvals` to return to the default.
 
-Use `upgrade --no-adapters` when client files must stay unchanged. Back up personal changes inside managed sections before updating adapters. If the installer reports conflicting Codex settings, preserve unrelated tables and correct the section boundaries before retrying.
+## Upgrade an existing installation
+
+Back up personal settings first. Use the existing runtime path. To keep client files unchanged, run the following command from the project.
+
+```bash
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 upgrade --runtime-root "$HOME/.agent-harness/<workspace>" --no-adapters --json
+```
+
+Replace `<workspace>` with the existing workspace directory. Check the toolchain profile first. Choose `--toolchain none` to keep a user-managed toolchain. To refresh managed client settings, review custom edits and omit `--no-adapters`. If the installer reports a conflict, preserve unrelated settings when correcting the managed section.
+
+Older check records remain available for reference. Run a fresh check before finishing an existing strict task.
 
 ## Verify (required — this is your evidence)
 
@@ -57,10 +67,17 @@ Success criteria you must confirm before reporting done:
 Start and finish one task end-to-end:
 
 ```bash
-agent-harness start --prompt "Harness install smoke test" --task-id install-smoke --risk green --mode run --json
-agent-harness evidence write install-smoke --summary "Installed and verified the agent harness." --positive-proof "doctor + verify-gates JSON ok:true" --positive-result PASS --negative-proof "verify-gates deny cases all denied" --negative-result PASS --commands-run "setup, doctor, verify-gates" --json
-agent-harness evidence doctor install-smoke --json
-agent-harness finish install-smoke --json
+smoke_id="install-smoke-$(date +%s)-$$"
+agent-harness start --prompt "Harness install smoke test" --task-id "$smoke_id" --risk yellow --verify-cmd 'agent-harness verify-gates --json' --json
+agent-harness run-check --json "$smoke_id"
+```
+
+Confirm that the check passed. Only then record its result and finish the task.
+
+```bash
+agent-harness evidence write "$smoke_id" --summary "Checked policy gates." --positive-proof "verify-gates returned zero" --positive-result PASS --negative-proof "The deny cases were blocked" --negative-result PASS --commands-run "agent-harness verify-gates --json" --json
+agent-harness evidence doctor "$smoke_id" --json
+agent-harness finish "$smoke_id" --json
 ```
 
 ## Report back to the human

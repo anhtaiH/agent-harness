@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,22 +23,18 @@ from typing import Any
 
 ROOT = Path(os.environ.get("AGENT_HARNESS_ROOT") or Path(__file__).resolve().parents[1]).expanduser()
 ACTIVE_TASK_TTL_HOURS = 24
-REQUIRED_HEADINGS = ["Summary", "Positive Proof", "Negative Proof", "Commands Run", "Skipped Checks", "Diff Risk Notes", "Memory Candidates"]
-
-
-def section(text: str, heading: str) -> str:
-    match = re.search(rf"^## {re.escape(heading)}\s*$([\s\S]*?)(?=^## |\Z)", text, re.M)
-    return match.group(1).strip() if match else ""
-
-
-def validate(text: str) -> list[str]:
-    failures: list[str] = []
-    for heading in REQUIRED_HEADINGS:
-        if not section(text, heading):
-            failures.append(f"missing {heading}")
-    if "What changed or what was learned." in text:
-        failures.append("evidence template is not filled")
-    return failures
+# Use the same evidence rules in both the source tree and an installed bundle.
+runtime = Path(__file__).resolve().parents[1]
+source = runtime / "source" / "agent-harness" / "src"
+if not (source / "agent_harness.py").is_file():
+    config_path = runtime / "config.json"
+    config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+    source = Path(config.get("source_root") or runtime.parent) / "src"
+if not (source / "agent_harness.py").is_file():
+    print("Cannot locate the Harness evidence checker. Repair the installation.", file=sys.stderr)
+    raise SystemExit(2)
+sys.path.insert(0, str(source))
+from agent_harness import HarnessError, collect_evidence_failures, evidence_failures, load_json, task_dir
 
 
 def load_payload() -> dict[str, Any]:
@@ -75,8 +70,11 @@ def active_tasks_for_cwd(cwd: str) -> list[str]:
             continue
         repo_path = os.path.realpath(str(entry.get("repo_path") or key))
         task_id = str(entry.get("task_id") or key)
-        if cwd == repo_path or cwd.startswith(repo_path.rstrip("/") + "/"):
-            matches.append((len(repo_path), task_id))
+        manifest = load_json(task_dir(ROOT, task_id) / "task.json", {})
+        for base in (repo_path, manifest.get("worktree")):
+            if base and Path(cwd).is_relative_to(Path(base).resolve()):
+                matches.append((len(base), task_id))
+                break
     return [task_id for _, task_id in sorted(matches, reverse=True)]
 
 
@@ -88,7 +86,7 @@ def block(reason: str) -> int:
 
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--validate-file":
-        failures = validate(Path(sys.argv[2]).read_text(errors="replace"))
+        failures = evidence_failures(Path(sys.argv[2]).read_text(errors="replace"))
         if failures:
             print("Evidence file is incomplete: " + "; ".join(failures), file=sys.stderr)
             return 2
@@ -117,18 +115,14 @@ def main() -> int:
     for task_id in candidates:
         if not (ROOT / "tasks" / task_id / "task.json").exists():
             continue
-        evidence = ROOT / "tasks" / task_id / "evidence.md"
-        if not evidence.exists():
-            return block(
-                f"Harness task {task_id} is active but has no evidence.md. "
-                f"Write evidence (write_evidence or `harness evidence write {task_id} ...`) and call finish_task, "
-                "or finish/abandon the task explicitly before stopping."
-            )
-        failures = validate(evidence.read_text(errors="replace"))
+        failures = collect_evidence_failures(ROOT, task_id)
         if failures:
             return block(f"Evidence for task {task_id} is incomplete: " + "; ".join(failures))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (HarnessError, OSError) as exc:
+        raise SystemExit(block(f"Could not check task evidence. {exc}"))

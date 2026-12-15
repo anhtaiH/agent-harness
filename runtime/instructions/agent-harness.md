@@ -13,7 +13,7 @@ Use this harness for non-trivial agentic engineering work in the configured work
 
 ## Autonomous Orchestration
 
-For multi-step work the human wants done end-to-end (not steered), prefer the conductor: `orchestrate_plan` then `orchestrate_run` (MCP) or `harness orchestrate run <task>`. It decomposes the packet into role steps (researcher/worker/qa/reviewer/security/synthesizer), gates every transition on parsed verdicts, retries through bounded fix loops, and finishes through the evidence doctor — or ends `blocked` with a report for the human. Use plain task flow below for small or interactive work.
+For end-to-end work, save the required command with `verify_cmd` when starting the task. Use `orchestrate_plan` and `orchestrate_run`. For focused work use the manual flow below. An assigned role must never start another Harness task.
 
 ## Task Flow
 
@@ -23,8 +23,8 @@ For multi-step work the human wants done end-to-end (not steered), prefer the co
 - Use a harness-managed worktree for implementation unless the packet explicitly says otherwise.
 - Record progress checkpoints at meaningful boundaries (`record_progress`).
 - Run independent review lanes for risky implementation: `harness-reviewer`, `harness-verifier`, and `harness-security` subagents where supported, or cross-tool peer lanes via `agent_run`.
-- Back verification claims with `run_check` (`harness run-check <task> -- <cmd>`), which records the real exit code; strict tasks (yellow/red) require a recorded passing check before finishing.
-- Finish only after `evidence.md` passes the evidence doctor (`evidence_doctor` then `finish_task`). Omitted results are recorded as NOT VERIFIED, never fabricated as PASS.
+- Record the final command with `run_check` or `agent-harness run-check <task-id>`. A saved check must match its expected exit on the current checkout. A review alone cannot pass it.
+- Use `write_evidence`, `evidence_doctor` and `finish_task` in order. Cite sources for read-only work. Mark skipped checks as unverified.
 
 ## Gates (enforced, not advisory)
 

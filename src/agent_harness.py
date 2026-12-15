@@ -41,15 +41,13 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SOURCE = SOURCE_ROOT / "runtime"
 DEFAULT_WORKSPACE = os.environ.get("AGENT_HARNESS_WORKSPACE", "default")
 DEFAULT_RUNTIME_ROOT = Path.home() / ".agent-harness" / DEFAULT_WORKSPACE
-PACKAGE_VERSION = "0.3.1"
-RELEASE_REF = "v0.3.1"
+PACKAGE_VERSION = "0.3.2"
+RELEASE_REF = f"v{PACKAGE_VERSION}"
 PLAYWRIGHT_PACKAGE = "@playwright/mcp@0.0.79"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,95}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
 RISK_LEVELS = {"auto", "green", "yellow", "red", "low", "medium", "high", "critical"}
-CODEX_ROUTE_MODELS = {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
 CODEX_ROUTE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
-CODEX_HIGH_RISK = {"red", "high", "critical"}
 MODES = {"plan", "run", "yolo"}
 WRITE_PROVIDERS = {"confluence", "jira", "slack", "github"}
 WRITE_OPERATIONS = {"create", "update", "comment", "review-comment", "send", "schedule", "transition", "maintenance"}
@@ -1141,7 +1139,7 @@ def toolchain_mcp_specs(root: Path, client: str) -> list[dict[str, Any]]:
 
 CODEX_QUERY_TOOLS = (
     "agent_capabilities", "external_write_doctor", "external_write_status", "memory_query",
-    "orchestrate_status", "pr_review_status", "read_artifact", "review_status", "self_check", "status",
+    "orchestrate_status", "read_artifact", "review_status", "self_check", "status",
 )
 
 
@@ -2473,10 +2471,11 @@ def start_task(args: argparse.Namespace) -> int:
     repo_name, repo = resolve_repo(root, args.repo)
     description = args.prompt
     assert_no_sensitive_text(root, description, "task prompt")
+    if args.risk == "auto":
+        args.risk = "green" if args.mode == "plan" or args.kind in {"review", "pr-review", "research"} else "yellow"
     task_id = valid_task_id(args.task_id) if args.task_id else default_task_id(description, "task")
     worktree_path = root / "worktrees" / repo_name / task_id
     task_path = task_dir(root, task_id)
-    task_path.mkdir(parents=True, exist_ok=True)
     manifest = {
         "task_id": task_id,
         "workspace": config.get("workspace", root.name),
@@ -2490,8 +2489,18 @@ def start_task(args: argparse.Namespace) -> int:
         "created_at": utc_now(),
         "worktree": str(worktree_path),
     }
-    if getattr(args, "verify_cmd", None):
-        manifest["verify_cmd"] = args.verify_cmd
+    if getattr(args, "verify_cmd", None) is not None:
+        if not args.verify_cmd.strip():
+            raise HarnessError("The verification command cannot be blank.")
+        assert_no_sensitive_text(root, args.verify_cmd, "verification command")
+        manifest["verify_cmd"] = args.verify_cmd.strip()
+        manifest["verify_exit"] = getattr(args, "verify_exit", 0)
+    elif getattr(args, "verify_exit", 0):
+        raise HarnessError("--verify-exit requires --verify-cmd.")
+    try:
+        task_path.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise HarnessError(f"Task {task_id} already exists. Resume it or choose a new ID.") from exc
     write_json(task_path / "task.json", manifest)
     values = {
         "TASK_ID": task_id,
@@ -2500,6 +2509,8 @@ def start_task(args: argparse.Namespace) -> int:
         "REPO_PATH": str(repo),
         "WORKTREE_PATH": str(worktree_path),
         "GOAL": description,
+        "VERIFY_COMMAND": manifest.get("verify_cmd", "Run a focused check and record it with run-check."),
+        "VERIFY_EXIT": str(manifest.get("verify_exit", 0)),
         "RISK": args.risk,
         "MODE": args.mode,
     }
@@ -2594,15 +2605,69 @@ def checks_path(root: Path, task_id: str) -> Path:
     return task_dir(root, task_id) / "checks.jsonl"
 
 
-def record_check(root: Path, task_id: str, command: str, returncode: int, output: str) -> dict[str, Any]:
-    record = {
-        "command": command,
-        "returncode": returncode,
-        "passed": returncode == 0,
-        "output_sha256": hashlib.sha256(output.encode(errors="replace")).hexdigest(),
-        "output_tail": output[-1200:],
-        "at": utc_now(),
-    }
+def checkout_digest(cwd: Path, root: Path) -> str:
+    """Hash the checkout, including staged, unstaged and non-ignored new files."""
+    digest = hashlib.sha256()
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", *args], cwd=cwd, stderr=subprocess.PIPE, timeout=30
+        )
+
+    if any((p / ".git").exists() for p in (cwd, *cwd.parents)):
+        # --no-renames keeps each record to a single NUL-terminated path.
+        state = git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
+        digest.update(git("rev-parse", "--revs-only", "HEAD"))
+        digest.update(git("ls-files", "--stage", "-z"))
+        digest.update(state)
+        paths = [cwd / os.fsdecode(entry[3:]) for entry in state.split(b"\0") if entry]
+    else:
+        # Unversioned projects have no index. Exclude the Harness's own mutable state.
+        paths = sorted(p for p in cwd.rglob("*") if not p.is_relative_to(root / "tasks")
+                       and (p.is_symlink() or not p.is_dir()))
+    for path in paths:
+        if path.is_symlink():
+            content = ("link", os.readlink(path))
+        elif path.is_file():
+            content = (path.stat().st_mode, sha256(path))
+        elif not path.exists():
+            content = ("deleted",)
+        else:
+            raise HarnessError("Cannot verify a changed directory or special file. Check nested repositories separately.")
+        digest.update(json.dumps([str(path.relative_to(cwd)), content]).encode())
+    return digest.hexdigest()
+
+
+def execute_check(root: Path, task_id: str, manifest: dict[str, Any], command: list[str], timeout: int) -> dict[str, Any]:
+    """Only this path can write a successful command record."""
+    cwd = task_execution_cwd(manifest)
+    required = manifest.get("verify_cmd")
+    if not command:
+        if not required:
+            raise HarnessError("Supply a command after -- or set --verify-cmd when starting the task.")
+        command = ["bash", "-c", required]
+    name = shlex.join(command)
+    assert_no_sensitive_text(root, name, "verification command")
+    if required and command in (["bash", "-c", required], ["bash", "-lc", required]):
+        name = required
+    expected = manifest.get("verify_exit", 0) if required == name else 0
+    record = {"command": name, "cwd": str(cwd), "expected_exit": expected, "passed": False, "returncode": None}
+    env = os.environ.copy()
+    for key in ("AGENT_HARNESS_ROOT", "AGENT_HARNESS_SOURCE"):
+        env.pop(key, None)
+    try:
+        record["checkout"] = checkout_digest(cwd, root)
+        result = run_text(command, cwd=cwd, timeout=timeout, env=env)
+        output = result.stdout + ("\n" + result.stderr if result.stderr else "")
+        record.update(returncode=result.returncode, passed=0 <= expected <= 125 and result.returncode == expected)
+    except subprocess.TimeoutExpired:
+        output = "Verification timed out."
+    except (OSError, subprocess.SubprocessError, UnicodeError, HarnessError) as exc:
+        output = f"Verification could not run ({type(exc).__name__})."
+    tail = output[-1200:]
+    if any(pattern.search(output) for pattern in redaction_patterns(root)):
+        tail = "[sensitive output omitted]"
+    record.update(at=utc_now(), output_sha256=hashlib.sha256(output.encode()).hexdigest(), output_tail=tail)
     append_jsonl(checks_path(root, task_id), record)
     return record
 
@@ -2615,36 +2680,27 @@ def load_checks(root: Path, task_id: str) -> list[dict[str, Any]]:
     for line in path.read_text(errors="replace").splitlines():
         if line.strip():
             try:
-                out.append(json.loads(line))
+                entry = json.loads(line)
+                out.append(entry if isinstance(entry, dict) else {})
             except json.JSONDecodeError:
-                continue
+                out.append({})
     return out
 
 
 def run_check(args: argparse.Namespace) -> int:
-    """Execute a verification command and record a tamper-evident transcript.
-
-    This is the deterministic anti-hallucination primitive: evidence in strict
-    mode must cite recorded, passing checks, so an agent cannot claim "tests
-    pass" without a command that actually exited 0.
-    """
     root = runtime_root(args)
     task_id = latest_task_id(root) if args.task_id == "latest" else valid_task_id(args.task_id)
     command = list(args.command or [])
-    while command and command[0] == "--":
-        command = command[1:]
-    if not command:
-        raise HarnessError("run-check requires a command after `--`")
-    _, repo = resolve_repo(root, None) if load_config(root).get("repos") else (None, Path.cwd())
+    if command[:1] == ["--"]:
+        command.pop(0)
     manifest = load_json(task_dir(root, task_id) / "task.json", {})
-    cwd = task_execution_cwd(manifest, repo)
-    child_env = os.environ.copy()
-    child_env.pop("AGENT_HARNESS_ROOT", None)
-    child_env.pop("AGENT_HARNESS_SOURCE", None)
-    result = run_text(command, cwd=cwd, timeout=args.timeout, env=child_env)
-    output = (result.stdout or "") + (("\n" + result.stderr) if result.stderr else "")
-    record = record_check(root, task_id, shlex.join(command), result.returncode, output)
-    data = {"ok": record["passed"], "task_id": task_id, "command": record["command"], "returncode": record["returncode"], "checks": str(checks_path(root, task_id))}
+    if not manifest:
+        raise HarnessError(f"Task not found: {task_id}")
+    record = execute_check(root, task_id, manifest, command, args.timeout)
+    data = {"ok": record["passed"], "task_id": task_id, "command": record["command"],
+            "returncode": record["returncode"], "expected_exit": record["expected_exit"], "checks": str(checks_path(root, task_id))}
+    if record["returncode"] is None:
+        data["error"] = record["output_tail"]
     if args.json:
         print_json(data)
     else:
@@ -2714,10 +2770,10 @@ def write_evidence(args: argparse.Namespace) -> int:
 def evidence_failures(text: str) -> list[str]:
     failures = []
     for heading in ["Summary", "Positive Proof", "Negative Proof", "Commands Run", "Skipped Checks", "Diff Risk Notes", "Memory Candidates"]:
-        if not re.search(rf"^## {re.escape(heading)}\s*$", text, re.M):
+        section = re.search(rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        if not section or not section[1].strip():
             failures.append(f"missing {heading}")
-    placeholders = ["What changed or what was learned.", "Command or inspection:", "Result:"]
-    if all(item in text for item in placeholders):
+    if "What changed or what was learned." in text:
         failures.append("evidence appears to be the unfilled template")
     return failures
 
@@ -2725,32 +2781,33 @@ def evidence_failures(text: str) -> list[str]:
 STRICT_RISK_LEVELS = {"yellow", "red", "high", "critical"}
 
 
-def strict_evidence_failures(root: Path, task_id: str, text: str) -> list[str]:
-    """Deterministic cross-checks that a claim is backed by a recorded, passing command.
-
-    Applied for higher-risk tasks (or --strict): an agent cannot assert PASS
-    without a `harness run-check` transcript that actually exited 0.
-    """
-    failures: list[str] = []
-    passing = [c for c in load_checks(root, task_id) if c.get("passed")]
-    asserts_pass = bool(re.search(r"^-?\s*Result:\s*PASS\b", text, re.M | re.I))
-    if asserts_pass and not passing:
-        failures.append(
-            "evidence asserts Result: PASS but no passing check is recorded. "
-            f"Run the verification via `harness run-check {task_id} -- <command>` so the claim is backed by a real exit code."
-        )
-    if not passing:
-        failures.append(
-            f"strict evidence requires at least one recorded passing check. Run `harness run-check {task_id} -- <verification command>`."
-        )
-    return failures
+def strict_evidence_failures(root: Path, task_id: str, manifest: dict[str, Any]) -> list[str]:
+    required = manifest.get("verify_cmd")
+    checks = load_checks(root, task_id)
+    if checks and not checks[-1]:
+        return ["Incomplete check history. Rerun verification."]
+    latest = next((c for c in reversed(checks) if not c or not required or c.get("command") == required), None)
+    retry = f"Run agent-harness run-check {task_id}" + ("." if required else " -- <check>.")
+    if not latest or not latest.get("checkout") or not latest.get("command") or latest["command"].startswith("orchestrated-qa:"):
+        return [f"Missing a recorded execution of the required check. {retry}"]
+    expected = manifest.get("verify_exit", 0)
+    if not latest.get("passed") or latest.get("returncode") != expected or latest.get("expected_exit") != expected:
+        return [f"The latest verification did not produce the expected exit code. {retry}"]
+    cwd = task_execution_cwd(manifest)
+    try:
+        if str(cwd) != latest.get("cwd") or latest["checkout"] != checkout_digest(cwd, root):
+            return [f"The checkout changed after verification. {retry}"]
+    except (OSError, subprocess.SubprocessError, HarnessError):
+        return ["Cannot read the checkout to verify this result."]
+    return []
 
 
 def evidence_is_strict(root: Path, task_id: str, explicit: bool | None) -> bool:
-    if explicit is not None:
-        return explicit
     manifest = load_json(task_dir(root, task_id) / "task.json", {})
-    return str(manifest.get("risk", "")).lower() in STRICT_RISK_LEVELS
+    risk = manifest.get("risk")
+    if explicit or manifest.get("verify_cmd") or risk in STRICT_RISK_LEVELS:
+        return True
+    return risk == "auto" and manifest.get("mode") != "plan" and manifest.get("kind") not in {"review", "pr-review", "research"}
 
 
 def collect_evidence_failures(root: Path, task_id: str, *, strict: bool | None = None) -> list[str]:
@@ -2759,8 +2816,9 @@ def collect_evidence_failures(root: Path, task_id: str, *, strict: bool | None =
         return ["missing evidence.md"]
     text = path.read_text(errors="replace")
     failures = evidence_failures(text)
-    if evidence_is_strict(root, task_id, strict):
-        failures.extend(strict_evidence_failures(root, task_id, text))
+    claims_pass = re.search(r"^-?\s*Result:\s*PASS\b", text, re.M | re.I)
+    if claims_pass or evidence_is_strict(root, task_id, strict):
+        failures.extend(strict_evidence_failures(root, task_id, load_json(path.parent / "task.json", {})))
     return failures
 
 
@@ -2860,62 +2918,32 @@ def resolve_codex_route(
     fast: bool = False,
 ) -> dict[str, Any]:
     """Resolve one bounded Codex run without changing the user's global defaults."""
-    if model is not None and model not in CODEX_ROUTE_MODELS:
+    if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
         raise HarnessError(f"Unsupported Codex route model: {model}")
     if reasoning_effort is not None and reasoning_effort not in CODEX_ROUTE_EFFORTS:
         raise HarnessError(f"Unsupported Codex route reasoning effort: {reasoning_effort}")
     if prior_attempts < 0:
         raise HarnessError("Codex route prior_attempts must be non-negative")
 
-    normalized_role = str(role).lower()
-    normalized_risk = str(risk).lower()
-    if model is not None or reasoning_effort is not None:
-        selected_model = model
-        if selected_model is None:
-            selected_model = resolve_codex_route(
-                normalized_role, normalized_risk, prior_attempts=prior_attempts
-            )["model"]
-        default_effort = "high" if selected_model == "gpt-5.6-terra" else "max"
-        reason = "explicit-override"
-    elif prior_attempts:
-        selected_model, default_effort, reason = "gpt-5.6-sol", "max", "retry-escalation"
-    elif normalized_role == "planner":
-        selected_model, default_effort, reason = "gpt-5.6-sol", "max", "planner"
-    elif normalized_risk in CODEX_HIGH_RISK:
-        selected_model, default_effort, reason = "gpt-5.6-sol", "max", "high-risk"
-    elif normalized_role == "reviewer":
-        selected_model, default_effort, reason = "gpt-5.6-terra", "high", "review"
-    elif normalized_role == "security":
-        selected_model, default_effort, reason = "gpt-5.6-terra", "max", "security"
-    elif normalized_role in {"researcher", "worker", "qa", "synthesizer"}:
-        selected_model, default_effort, reason = "gpt-5.6-luna", "max", "routine"
-    else:
-        selected_model, default_effort, reason = "gpt-5.6-sol", "max", "unknown-role"
-
     return {
-        "model": selected_model,
-        "reasoning_effort": reasoning_effort or default_effort,
-        "speed": "fast" if fast else "standard",
-        "role": normalized_role,
-        "risk": normalized_risk,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "speed": "fast" if fast else "inherit",
+        "role": role.lower(),
+        "risk": risk.lower(),
         "attempt": prior_attempts + 1,
-        "reason": reason,
-        "escalated": reason == "retry-escalation",
+        "reason": "explicit-override" if model or reasoning_effort or fast else "client-default",
     }
 
 
 def codex_exec_args(output_path: Path, prompt: str, route: dict[str, Any]) -> list[str]:
-    args = [
-        "exec",
-        "--model",
-        str(route["model"]),
-        "-c",
-        f'model_reasoning_effort="{route["reasoning_effort"]}"',
-        "-c",
-        f'features.fast_mode={str(route["speed"] == "fast").lower()}',
-    ]
+    args = ["exec"]
+    if route["model"]:
+        args += ["--model", route["model"]]
+    if route["reasoning_effort"]:
+        args += ["-c", f'model_reasoning_effort="{route["reasoning_effort"]}"']
     if route["speed"] == "fast":
-        args += ["-c", 'service_tier="fast"']
+        args += ["-c", "features.fast_mode=true", "-c", 'service_tier="fast"']
     return args + ["--output-last-message", str(output_path), prompt]
 
 
@@ -3060,7 +3088,7 @@ def default_plan_steps(risk: str) -> list[dict[str, Any]]:
         {"id": "review", "role": "reviewer", "goal": "Independent review of the diff against the packet.", "depends_on": ["verify"]},
     ]
     synth_deps = ["review"]
-    if risk in {"yellow", "red", "high", "critical"}:
+    if risk in STRICT_RISK_LEVELS:
         steps.append({"id": "security-review", "role": "security", "goal": "Security review of the diff.", "depends_on": ["verify"], "group": "review"})
         steps[-2]["group"] = "review"
         synth_deps.append("security-review")
@@ -3068,7 +3096,7 @@ def default_plan_steps(risk: str) -> list[dict[str, Any]]:
     return steps
 
 
-def normalize_steps(raw_steps: Any, max_steps: int) -> list[dict[str, Any]]:
+def normalize_steps(raw_steps: Any, max_steps: int, risk: str = "green") -> list[dict[str, Any]]:
     """Validate planner output into executable steps; raises HarnessError on structural problems."""
     if not isinstance(raw_steps, list) or not raw_steps:
         raise HarnessError("Planner output is not a non-empty JSON array of steps")
@@ -3116,10 +3144,21 @@ def normalize_steps(raw_steps: Any, max_steps: int) -> list[dict[str, Any]]:
             remaining.pop(step_id)
             for deps in remaining.values():
                 deps.discard(step_id)
+    # A valid graph still needs a path from each change through review to evidence.
+    def ids_for(role: str) -> set[str]:
+        return {s["id"] for s in steps if s["role"] == role}
+
+    checks, reviews, final = ids_for("qa"), ids_for("reviewer"), ids_for("synthesizer")
+    security = ids_for("security")
+    if len(checks) != 1 or not reviews or len(final) != 1 or (risk in STRICT_RISK_LEVELS and not security):
+        raise HarnessError("Plan needs QA, review, any required security review and one final synthesis.")
+    for before, after in ((ids_for("worker"), checks), (checks, reviews | security), (reviews | security, final)):
+        if any(not after.issubset(downstream_ids(steps, step_id)) for step_id in before):
+            raise HarnessError("Plan must put QA after changes, reviews after QA and synthesis after reviews.")
     return steps
 
 
-def parse_planner_steps(text: str, max_steps: int) -> list[dict[str, Any]]:
+def parse_planner_steps(text: str, max_steps: int, risk: str) -> list[dict[str, Any]]:
     fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text)
     candidates = fenced + [text]
     for candidate in candidates:
@@ -3128,7 +3167,7 @@ def parse_planner_steps(text: str, max_steps: int) -> list[dict[str, Any]]:
         if start == -1 or end <= start:
             continue
         try:
-            return normalize_steps(json.loads(candidate[start : end + 1]), max_steps)
+            return normalize_steps(json.loads(candidate[start : end + 1]), max_steps, risk)
         except (json.JSONDecodeError, HarnessError):
             continue
     raise HarnessError("Could not parse a valid step array from planner output")
@@ -3139,37 +3178,6 @@ def role_contract(root: Path, role: str) -> str:
     if path.exists():
         return path.read_text(errors="replace")
     return f"# Role: {role}\n\nComplete the step goal honestly and report your output.\n"
-
-
-DRY_RUN_OUTPUTS = {
-    "planner": "",  # planner dry-run uses default_plan_steps instead
-    "researcher": "FINDINGS:\n1. Dry-run finding (source: dry-run).\n\nOPEN QUESTIONS:\n- none\n",
-    "worker": "RESULT:\n- files changed: none (dry run)\n- check: dry-run -> PASS\n- residual risk: none (dry run)\n",
-    # Deliberately place a preamble line before the verdict token — agents do
-    # this naturally, and the gate must find the verdict anywhere, not just line 1.
-    "qa": "Ran the suite; all checks reproduce.\nQA: PASS\n- dry-run verification -> PASS (simulated)\n",
-    "reviewer": "I traced every branch against the packet and found no scope drift.\n\nVERDICT: APPROVE-WITH-NITS\n\n1. low - a nit (dry run).\n",
-    "security": "Checked secrets, injection, trust boundaries, supply chain, data exposure.\n\nVERDICT: NO-BLOCKING-FINDINGS\n",
-    "synthesizer": (
-        "## Summary\n\nDry-run orchestration completed all planned steps.\n\n"
-        "## Positive Proof\n\n- Command or inspection: QA step reported PASS (simulated)\n- Result: PASS\n\n"
-        "## Negative Proof\n\n- Regression or failure-mode check: reviewer verdict APPROVE (simulated)\n- Result: PASS\n\n"
-        "## Commands Run\n\n```text\ndry-run verification\n```\n\n"
-        "## Skipped Checks\n\n- Check: real command execution\n- Reason: dry run\n- Residual risk: none for a rehearsal\n\n"
-        "## Diff Risk Notes\n\n- Risk: none (no changes made)\n- Mitigation: dry run\n\n"
-        "## Memory Candidates\n\n- Candidate: none\n- Source: dry run\n- Confidence: n/a\n"
-    ),
-}
-
-
-DRY_RUN_FAILURES = {
-    "researcher": "",
-    "worker": "BLOCKED: simulated failure for testing\n",
-    "qa": "QA: FAIL\n- simulated check -> FAIL (forced by AGENT_HARNESS_ORCH_FAIL_STEPS)\n",
-    "reviewer": "VERDICT: REQUEST-CHANGES\n\n1. high src/x:1 simulated finding; minimal fix: none (test).\n",
-    "security": "VERDICT: BLOCKING-FINDINGS\n\n1. high src/x:1 simulated attack path; remediation: none (test).\n",
-    "synthesizer": "",
-}
 
 
 def pick_orchestration_agent(config: dict[str, Any], requested: str | None, *, dry_run: bool) -> str:
@@ -3221,25 +3229,15 @@ def step_prompt(root: Path, task_id: str, plan: dict[str, Any], step: dict[str, 
     return "\n".join(lines)
 
 
-def dispatch_step(root: Path, task_id: str, plan: dict[str, Any], step: dict[str, Any], agent: str, cwd: Path, timeout: int, dry_run: bool, retry_context: list[str], route: dict[str, Any] | None = None) -> str:
+def dispatch_step(root: Path, task_id: str, plan: dict[str, Any], step: dict[str, Any], agent: str, cwd: Path, timeout: int, retry_context: list[str], route: dict[str, Any] | None = None) -> str:
     step_dir = orchestration_dir(root, task_id) / "steps" / step["id"]
     step_dir.mkdir(parents=True, exist_ok=True)
     repo_path = str(cwd)
     prompt = step_prompt(root, task_id, plan, step, repo_path, retry_context)
     assert_no_sensitive_text(root, prompt, "orchestration step prompt")
     (step_dir / "prompt.md").write_text(prompt if prompt.endswith("\n") else prompt + "\n")
-    if dry_run:
-        forced_failures = {item.strip() for item in os.environ.get("AGENT_HARNESS_ORCH_FAIL_STEPS", "").split(",") if item.strip()}
-        if step["id"] in forced_failures and step["attempts"] < int(os.environ.get("AGENT_HARNESS_ORCH_FAIL_ATTEMPTS", "99")):
-            output = DRY_RUN_FAILURES.get(step["role"], "")
-        else:
-            output = DRY_RUN_OUTPUTS.get(step["role"], "ok\n")
-        (step_dir / "final.md").write_text(output)
-        metadata = {"step": step["id"], "role": step["role"], "agent": agent, "dry_run": True, "ok": True, "finished_at": utc_now()}
-        if route:
-            metadata["route"] = route
-        write_json(step_dir / "metadata.json", metadata)
-        return output
+    # A retry must not read the previous agent's verdict.
+    (step_dir / "final.md").unlink(missing_ok=True)
     command = [str(wrapper_for(root, agent)), "--task", task_id]
     if agent == "codex":
         if route is None:
@@ -3263,16 +3261,10 @@ def dispatch_step(root: Path, task_id: str, plan: dict[str, Any], step: dict[str
 
 
 def last_marker_line(output: str, prefix: str) -> str | None:
-    """Return the last line that begins (after optional markdown emphasis) with prefix.
-
-    Agents reliably emit the verdict token on its own line but often precede it
-    with a sentence or two; scanning for the last matching line is far more
-    robust than requiring line 1, while staying deterministic (the final,
-    conclusive verdict wins).
-    """
+    """Use the last explicit verdict, allowing Markdown emphasis."""
     found = None
     for line in output.splitlines():
-        stripped = line.strip().lstrip("*# ").strip()
+        stripped = line.strip("*# \t")
         if stripped.upper().startswith(prefix.upper()):
             found = stripped
     return found
@@ -3283,17 +3275,17 @@ def step_gate(step: dict[str, Any], output: str) -> tuple[bool, str]:
     role = step["role"]
     if role == "qa":
         line = last_marker_line(output, "QA:")
-        if line and line.upper().startswith("QA: PASS"):
+        if line and line.upper() == "QA: PASS":
             return True, line
         return False, line or "QA: FAIL (no QA: verdict line found)"
     if role == "reviewer":
         line = last_marker_line(output, "VERDICT:")
-        if line and line.upper().startswith("VERDICT: APPROVE"):
+        if line and line.upper() in {"VERDICT: APPROVE", "VERDICT: APPROVE-WITH-NITS"}:
             return True, line
         return False, line or "VERDICT: REQUEST-CHANGES (no VERDICT: line found)"
     if role == "security":
         line = last_marker_line(output, "VERDICT:")
-        if line and line.upper().startswith("VERDICT: NO-BLOCKING-FINDINGS"):
+        if line and line.upper() == "VERDICT: NO-BLOCKING-FINDINGS":
             return True, line
         return False, line or "VERDICT: BLOCKING-FINDINGS (no VERDICT: line found)"
     if role == "worker":
@@ -3341,7 +3333,7 @@ def orchestrate_plan(args: argparse.Namespace) -> int:
     config = load_config(root)
     agent = pick_orchestration_agent(config, args.agent, dry_run=args.dry_run)
     risk = str(manifest.get("risk", "auto"))
-    max_steps = args.max_steps
+    max_steps = args.max_steps if args.max_steps is not None else 12
     planner_route = None
     if agent == "codex":
         planner_route = resolve_codex_route(
@@ -3352,14 +3344,15 @@ def orchestrate_plan(args: argparse.Namespace) -> int:
             fast=bool(getattr(args, "codex_fast", False)),
         )
     if args.dry_run:
-        steps = normalize_steps(default_plan_steps(risk), max_steps)
-        planner_note = "dry-run default plan"
-        step_dir = orchestration_dir(root, task_id) / "steps" / "plan"
-        step_dir.mkdir(parents=True, exist_ok=True)
-        metadata = {"step": "plan", "role": "planner", "agent": agent, "dry_run": True, "ok": True, "finished_at": utc_now()}
+        preview = orchestration_dir(root, task_id) / "dry-run" / "plan.json"
+        data = {"ok": True, "task_id": task_id, "dry_run": True, "finished": False, "evidence_ok": False,
+                "steps": normalize_steps(default_plan_steps(risk), max_steps), "plan": str(preview),
+                "next": "Preview only. Run without --dry-run to execute the plan."}
         if planner_route:
-            metadata["route"] = planner_route
-        write_json(step_dir / "metadata.json", metadata)
+            data["route"] = planner_route
+        write_json(preview, data)
+        print_json(data) if args.json else print(f"Plan preview: {preview}")
+        return 0
     else:
         packet = (task_dir(root, task_id) / "packet.md").read_text(errors="replace")[:8000]
         prompt = "\n".join(
@@ -3376,6 +3369,7 @@ def orchestrate_plan(args: argparse.Namespace) -> int:
         step_dir = orchestration_dir(root, task_id) / "steps" / "plan"
         step_dir.mkdir(parents=True, exist_ok=True)
         (step_dir / "prompt.md").write_text(prompt + "\n")
+        (step_dir / "final.md").unlink(missing_ok=True)
         command = [str(wrapper_for(root, agent)), "--task", task_id]
         if agent == "codex":
             if planner_route is None:
@@ -3393,7 +3387,7 @@ def orchestrate_plan(args: argparse.Namespace) -> int:
         output = (step_dir / "final.md").read_text(errors="replace") if (step_dir / "final.md").exists() else result.stdout
         (step_dir / "final.md").write_text(output if output.endswith("\n") else output + "\n")
         try:
-            steps = parse_planner_steps(output, max_steps)
+            steps = parse_planner_steps(output, max_steps, risk)
             planner_note = f"planner:{agent}"
         except HarnessError as exc:
             steps = normalize_steps(default_plan_steps(risk), max_steps)
@@ -3446,6 +3440,8 @@ def orchestrate_run(args: argparse.Namespace) -> int:
     manifest = load_json(task_dir(root, task_id) / "task.json", {})
     if not manifest:
         raise HarnessError(f"Task not found: {task_id}")
+    if args.dry_run:
+        return orchestrate_plan(args)
     _run_lock = acquire_run_lock(root, task_id)  # noqa: F841 (held for the run's lifetime)
     if not (orchestration_dir(root, task_id) / "plan.json").exists():
         quiet_call(
@@ -3470,12 +3466,15 @@ def orchestrate_run(args: argparse.Namespace) -> int:
     cwd = task_execution_cwd(manifest)
     by_id = {step["id"]: step for step in steps}
 
-    # Guard against a hand-edited plan referencing an unknown dependency (would
-    # otherwise KeyError deep in the loop and crash the run).
-    for step in steps:
-        for dep in step["depends_on"]:
-            if dep not in by_id:
-                raise HarnessError(f"plan step {step['id']} depends on unknown step {dep!r}; fix plan.json or re-plan")
+    # Older versions saved simulated step outputs beside real ones.
+    if plan.get("planner") == "dry-run default plan" or any(
+        load_json(orchestration_dir(root, task_id) / "steps" / s["id"] / "metadata.json", {}).get("dry_run")
+        for s in steps if s["status"] == "done"
+    ):
+        raise HarnessError("This plan contains simulated steps. Create a new plan without --dry-run.")
+
+    # A resumed plan must meet the same review requirements as a newly generated one.
+    normalize_steps(steps, len(steps) if args.max_steps is None else args.max_steps, manifest.get("risk", "auto"))
 
     # --retry-blocked: reset blocked/failed steps to pending so an operator can
     # push a stuck plan forward instead of the run being a permanent no-op.
@@ -3484,8 +3483,6 @@ def orchestrate_run(args: argparse.Namespace) -> int:
         for step in steps:
             if step["status"] in {"blocked", "failed"}:
                 step["status"] = "pending"
-        plan.pop("verify_blocked", None)
-        plan.pop("verify_passed", None)
         if reset:
             orch_ledger(root, task_id, "retry-blocked", reset=reset)
         save_plan(root, task_id, plan)
@@ -3554,7 +3551,6 @@ def orchestrate_run(args: argparse.Namespace) -> int:
                     agent,
                     cwd,
                     args.step_timeout,
-                    args.dry_run,
                     retry_context,
                     routes.get(step["id"]),
                 )
@@ -3614,35 +3610,12 @@ def orchestrate_run(args: argparse.Namespace) -> int:
     blocked = [step["id"] for step in steps if step["status"] in {"blocked", "failed"}]
     finished = False
     evidence_ok = False
-    # A dry run is a rehearsal: never write the real evidence.md or finish the
-    # task, or it would destroy the evidentiary value of a real task. Preview
-    # the synthesized evidence under orchestration/dry-run/ instead. The
-    # AGENT_HARNESS_ORCH_DRYRUN_FINISH test knob re-enables the real finish path
-    # so the deterministic (no live agent) suite can exercise it end to end.
-    rehearsal = bool(args.dry_run) and os.environ.get("AGENT_HARNESS_ORCH_DRYRUN_FINISH") != "1"
-    # Record a check backing the gated qa step(s) so strict evidence is
-    # satisfiable for orchestrated tasks; provenance is labeled honestly.
-    if done and not rehearsal:
-        for step in steps:
-            if step["role"] == "qa" and step["status"] == "done":
-                qa_final = orchestration_dir(root, task_id) / "steps" / step["id"] / "final.md"
-                record_check(root, task_id, f"orchestrated-qa:{step['id']}", 0, qa_final.read_text(errors="replace") if qa_final.exists() else "")
-    # Deterministic verification: before a real run may finish, the conductor
-    # executes the task's canonical verify command itself and records the
-    # transcript. A qa agent that merely printed "QA: PASS" cannot get past this.
-    # Failure routes through the normal bounded fix loop (bounce the last worker),
-    # not a phantom step, so reruns actually re-do work rather than re-run the
-    # command forever.
-    verify_cmd = str(manifest.get("verify_cmd") or "")
-    if done and verify_cmd and not rehearsal and not plan.get("verify_passed"):
-        vresult = run_text(["bash", "-lc", verify_cmd], cwd=cwd, timeout=args.step_timeout)
-        voutput = (vresult.stdout or "") + (("\n" + vresult.stderr) if vresult.stderr else "")
-        record_check(root, task_id, verify_cmd, vresult.returncode, voutput)
-        orch_ledger(root, task_id, "verify-cmd", command=verify_cmd, returncode=vresult.returncode, passed=vresult.returncode == 0)
-        if vresult.returncode == 0:
-            plan["verify_passed"] = True
-            save_plan(root, task_id, plan)
-        else:
+    # Reviews gate the workflow. Only an executed command supplies verification.
+    verify_cmd = manifest.get("verify_cmd")
+    if done and verify_cmd and strict_evidence_failures(root, task_id, manifest):
+        result = execute_check(root, task_id, manifest, [], args.step_timeout)
+        orch_ledger(root, task_id, "verify-cmd", command=verify_cmd, returncode=result["returncode"], passed=result["passed"])
+        if not result["passed"]:
             done = False
             worker = upstream_worker_id(steps + [{"id": "__verify__", "role": "qa", "depends_on": [s["id"] for s in steps if s["role"] == "qa"] or [s["id"] for s in steps if s["role"] == "worker"]}], "__verify__")
             verify_rounds = int(plan.get("verify_rounds", 0))
@@ -3653,14 +3626,13 @@ def orchestrate_run(args: argparse.Namespace) -> int:
                 save_plan(root, task_id, plan)
                 orch_ledger(root, task_id, "verify-fix-loop", worker=worker, round=verify_rounds + 1)
             else:
-                plan["verify_blocked"] = True
                 for step in steps:
                     if step["role"] in {"qa", "synthesizer"}:
                         step["status"] = "blocked"
                 blocked = [s["id"] for s in steps if s["status"] in {"blocked", "failed"}]
                 save_plan(root, task_id, plan)
                 orch_ledger(root, task_id, "verify-blocked", command=verify_cmd)
-    finish_allowed = done and not rehearsal and not args.no_finish
+    finish_allowed = done and not args.no_finish
     if done:
         synth = next((step for step in reversed(steps) if step["role"] == "synthesizer"), None)
         body = None
@@ -3670,12 +3642,7 @@ def orchestrate_run(args: argparse.Namespace) -> int:
                 header = f"# Evidence: {task_id}\n\n"
                 body = synth_output if synth_output.lstrip().startswith("#") and not synth_output.lstrip().startswith("## ") else header + synth_output
                 assert_no_sensitive_text(root, body, "orchestrated evidence")
-        if rehearsal:
-            preview_dir = orchestration_dir(root, task_id) / "dry-run"
-            preview_dir.mkdir(parents=True, exist_ok=True)
-            if body:
-                (preview_dir / "evidence-preview.md").write_text(body if body.endswith("\n") else body + "\n")
-        elif body:
+        if body:
             (task_dir(root, task_id) / "evidence.md").write_text(body if body.endswith("\n") else body + "\n")
             evidence_ok = quiet_call(evidence_doctor, argparse.Namespace(runtime_root=str(root), task_id=task_id, json=True)) == 0
             if evidence_ok and finish_allowed:
@@ -3686,8 +3653,8 @@ def orchestrate_run(args: argparse.Namespace) -> int:
         blocked_paths = [str(orchestration_dir(root, task_id) / "steps" / step_id / "final.md") for step_id in blocked if (orchestration_dir(root, task_id) / "steps" / step_id).exists()]
         detail = f"review {', '.join(blocked_paths)} and " if blocked_paths else "review "
         next_action = f"blocked: {detail}the ledger ({ledger_path}), fix the cause, then `harness orchestrate run {task_id} --retry-blocked` to retry the blocked steps"
-    elif rehearsal and done:
-        next_action = f"dry run complete; no task state changed. Preview: {orchestration_dir(root, task_id) / 'dry-run' / 'evidence-preview.md'}"
+    elif evidence_ok and args.no_finish:
+        next_action = "Evidence verified. Task left open by --no-finish."
     elif finished:
         next_action = "done"
     elif done:
@@ -3695,7 +3662,7 @@ def orchestrate_run(args: argparse.Namespace) -> int:
     else:
         next_action = f"rerun `harness orchestrate run {task_id}` to continue"
     data = {
-        "ok": done and (rehearsal or evidence_ok or args.no_finish),
+        "ok": done and evidence_ok and (args.no_finish or finished),
         "task_id": task_id,
         "dry_run": bool(args.dry_run),
         "iterations": iterations,
@@ -4313,7 +4280,7 @@ def build_gate_fixture(fixture_root: Path, kind: str) -> Path:
     if kind == "active-task-template-evidence":
         evidence.write_text((RUNTIME_SOURCE / "templates" / "evidence.md").read_text().replace("{{TASK_ID}}", "gate-check"))
     elif kind == "active-task-complete-evidence":
-        evidence.write_text(COMPLETE_EVIDENCE)
+        evidence.write_text(COMPLETE_EVIDENCE.replace("Result: PASS", "Result: NOT VERIFIED"))
     elif evidence.exists():
         evidence.unlink()
     return repo
@@ -4626,7 +4593,9 @@ def build_parser() -> argparse.ArgumentParser:
     start_p.add_argument("--kind", default="general")
     start_p.add_argument("--risk", default="auto", choices=sorted(RISK_LEVELS))
     start_p.add_argument("--mode", default="run", choices=sorted(MODES))
-    start_p.add_argument("--verify-cmd", help="Canonical verification command (shell) the conductor runs deterministically before finishing")
+    start_p.add_argument("--verify-cmd", help="Required shell command to check the final files")
+    start_p.add_argument("--verify-exit", type=int, choices=range(126), metavar="CODE", default=0,
+                         help="Expected exit code for --verify-cmd (0 to 125, default 0)")
     start_p.add_argument("--json", action="store_true")
     start_p.set_defaults(func=start_task)
 
@@ -4674,7 +4643,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Flags precede task_id so REMAINDER captures the whole command cleanly:
     #   run-check [--json] [--timeout N] <task_id> -- <command...>
-    rc = sub.add_parser("run-check", help="Run a verification command and record a tamper-evident transcript to the task's checks ledger")
+    rc = sub.add_parser("run-check", help="Run the saved check or a command after -- and record its result")
     rc.add_argument("--timeout", type=int, default=600)
     rc.add_argument("--json", action="store_true")
     rc.add_argument("task_id", nargs="?", default="latest")
@@ -4708,7 +4677,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--run-id")
     run_p.add_argument("--prompt", required=True)
     run_p.add_argument("--timeout", type=int, default=120)
-    run_p.add_argument("--codex-model", choices=sorted(CODEX_ROUTE_MODELS))
+    run_p.add_argument("--codex-model", help="Override the configured Codex model for this run")
     run_p.add_argument("--codex-effort", choices=sorted(CODEX_ROUTE_EFFORTS))
     run_p.add_argument("--codex-fast", action="store_true", help="Opt into Codex Fast credit usage for this lane")
     run_p.add_argument("--dry-run", action="store_true")
@@ -4839,7 +4808,7 @@ def build_parser() -> argparse.ArgumentParser:
     op.add_argument("--agent", choices=["codex", "claude", "cursor"])
     op.add_argument("--max-steps", type=int, default=12)
     op.add_argument("--step-timeout", type=int, default=600)
-    op.add_argument("--codex-model", choices=sorted(CODEX_ROUTE_MODELS))
+    op.add_argument("--codex-model", help="Override the configured Codex model for this run")
     op.add_argument("--codex-effort", choices=sorted(CODEX_ROUTE_EFFORTS))
     op.add_argument("--codex-fast", action="store_true", help="Opt into Codex Fast credit usage for the planner")
     op.add_argument("--dry-run", action="store_true")
@@ -4850,11 +4819,11 @@ def build_parser() -> argparse.ArgumentParser:
     orun.add_argument("--agent", choices=["codex", "claude", "cursor"])
     orun.add_argument("--max-iterations", type=int, default=20)
     orun.add_argument("--max-attempts", type=int, default=2)
-    orun.add_argument("--max-steps", type=int, default=12)
+    orun.add_argument("--max-steps", type=int, help="Limit the steps in an existing or new plan (new plans default to 12)")
     orun.add_argument("--step-timeout", type=int, default=600)
     orun.add_argument("--no-finish", action="store_true", help="Stop before finish_task even when evidence passes")
     orun.add_argument("--retry-blocked", action="store_true", help="Reset blocked/failed steps to pending and retry them (use after fixing the cause)")
-    orun.add_argument("--codex-model", choices=sorted(CODEX_ROUTE_MODELS))
+    orun.add_argument("--codex-model", help="Override the configured Codex model for this run")
     orun.add_argument("--codex-effort", choices=sorted(CODEX_ROUTE_EFFORTS))
     orun.add_argument("--codex-fast", action="store_true", help="Opt into Codex Fast credit usage for role steps")
     orun.add_argument("--dry-run", action="store_true")
