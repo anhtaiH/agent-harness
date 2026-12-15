@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CODEX_HOME XDG_CONFIG_HOME AGENT_HARNESS_ROOT AGENT_HARNESS_SOURCE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ORIGINAL_HOME="$HOME"

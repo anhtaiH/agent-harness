@@ -11,14 +11,14 @@ A local, per-user control plane under `~/.agent-harness/<workspace>/` that gives
 1. Confirm you are inside the target git repo: `git rev-parse --show-toplevel`. If not, ask the human which repo to install for.
 2. Confirm bootstrap requirements: `node --version` (>= 20), `npm --version`, `python3 --version` (>= 3.10), `git --version`.
 3. If `~/.agent-harness/` already contains a runtime for this workspace, use the versioned `upgrade` command below; the installed shim can replay its current version but cannot acquire a newer release itself.
-4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
+4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
 
 ## Install (deterministic)
 
 Run from the repo root:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --yes --json
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes --json
 ```
 
 Notes:
@@ -28,6 +28,12 @@ Notes:
 - Playwright stays lazy to avoid permanent MCP context. For browser work, run `agent-harness playwright -- <playwright-mcp args>`; Harness installs the complete `@playwright/mcp@0.0.79` graph from its shipped integrity lock with npm lifecycle scripts disabled, then executes the locked local CLI directly.
 - If dependency install fails, the JSON includes `fix` and `retry` fields; follow them (`--skip-deps` is a degraded CLI-only fallback — report it as such).
 - Setup auto-detects installed tools (Claude Code, Codex, Cursor, opencode, pi) and only writes adapters for the ones present. It never overwrites unmanaged user config; conflicts are reported as `skipped` with a reason and a manual snippet under `<runtime>/state/adapter-snippets/`.
+
+### Codex preferences
+
+Keep the default compact profile unless the user requests automatic approval for queries. With `--codex-query-approvals`, Codex sees all 31 tools and automatically approves the ten queries listed in the README. Other Harness tools require a prompt. Both `setup` and `upgrade` remember the choice. Use `--no-codex-query-approvals` to return to the default.
+
+Use `upgrade --no-adapters` when client files must stay unchanged. Back up personal changes inside managed sections before updating adapters. If the installer reports conflicting Codex settings, preserve unrelated tables and correct the section boundaries before retrying.
 
 ## Verify (required — this is your evidence)
 

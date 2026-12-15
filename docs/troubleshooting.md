@@ -5,7 +5,7 @@
 Run setup from inside a git repo or pass a repo path:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --repo /path/to/repo
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --repo /path/to/repo
 ```
 
 ## Dependency Install Fails
@@ -16,13 +16,13 @@ Run:
 
 ```bash
 npm --version
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes
 ```
 
 For a CLI-only install while debugging npm:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --yes --skip-deps
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes --skip-deps
 ```
 
 MCP features require Node dependencies, so use `--skip-deps` only as a temporary fallback.
@@ -58,7 +58,7 @@ Semble, Serena, Headroom, and unauthenticated Context7 are configured for suppor
 Setup skips existing non-harness files instead of overwriting them. Re-run with a different shim directory:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --yes --shim-dir /path/to/bin
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes --shim-dir /path/to/bin
 ```
 
 Use `--force` only when you are replacing a managed harness shim.

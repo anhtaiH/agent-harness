@@ -14,7 +14,7 @@ FastMCP, Zod, macOS/Linux filesystem metadata.
 
 - Stable specification: `docs/superpowers/specs/2026-07-29-durable-cross-agent-harness.md`.
 - Use TDD: observe the named test fail for the intended reason before implementation.
-- Prefix every shell command with `rtk`.
+- Run direct shell commands.
 - Before Task 1 Step 1 or any npm test, audit preflight, script, or Python-capable
   command, resolve `AGENT_HARNESS_PYTHON` exactly once to a canonical absolute
   executable path, prove that interpreter is Python 3.10 or newer, export it for
@@ -79,7 +79,7 @@ relative, symlink-aliased, changed, non-executable, or pre-3.10 value stops Task
 
 - [ ] **Step 1: Record the failing security gate**
 
-Run: `rtk npm audit --omit=dev --audit-level=low`
+Run: `npm audit --omit=dev --audit-level=low`
 
 Expected: nonzero with advisories rooted in the locked `fastmcp@4.0.1`
 dependency chain. Record the current count/severities as evidence—the observed
@@ -99,7 +99,7 @@ cmp -s "$ROOT/package-lock.json" "$ROOT/npm-shrinkwrap.json" || {
 (cd "$ROOT" && npm audit --omit=dev --audit-level=low >/dev/null)
 ```
 
-Run: `rtk ./tests/preflight.sh --skip-macos-sim`
+Run: `./tests/preflight.sh --skip-macos-sim`
 
 Expected: FAIL in the audit assertion.
 
@@ -117,8 +117,8 @@ Set exact declared ranges:
 Regenerate the shrinkwrap with scripts disabled, then copy it byte-for-byte to the package lock:
 
 ```bash
-rtk npm install --package-lock-only --ignore-scripts
-rtk cp -p npm-shrinkwrap.json package-lock.json
+npm install --package-lock-only --ignore-scripts
+cp -p npm-shrinkwrap.json package-lock.json
 ```
 
 Do not add `overrides` unless the normal dependency resolver still selects a vulnerable package and the task reviewer approves the exact override.
@@ -128,11 +128,11 @@ Do not add `overrides` unless the normal dependency resolver still selects a vul
 Run:
 
 ```bash
-rtk npm ci --ignore-scripts
-rtk npm audit --omit=dev --audit-level=low
-rtk node runtime/mcp/server.mjs --self-test
-rtk npm test
-rtk ./tests/preflight.sh --skip-macos-sim
+npm ci --ignore-scripts
+npm audit --omit=dev --audit-level=low
+node runtime/mcp/server.mjs --self-test
+npm test
+./tests/preflight.sh --skip-macos-sim
 ```
 
 Expected: zero advisories, MCP self-test exit 0, full suite pass, preflight pass.
@@ -140,8 +140,8 @@ Expected: zero advisories, MCP self-test exit 0, full suite pass, preflight pass
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add package.json package-lock.json npm-shrinkwrap.json tests/preflight.sh
-rtk git commit -m "build: update secure MCP dependencies"
+git add package.json package-lock.json npm-shrinkwrap.json tests/preflight.sh
+git commit -m "build: update secure MCP dependencies"
 ```
 
 ### Task 2: Add versioned contracts, protected authorities, receipt authentication, and unit-test runner
@@ -203,7 +203,7 @@ initial validation. Also prove a canonical compatible binding is used for the
 unit-test subprocess rather than the ambient default.
 
 ```bash
-rtk ./tests/test_python_binding.sh
+./tests/test_python_binding.sh
 ```
 
 Expected: FAIL because `tests/run.sh` neither validates nor consistently uses
@@ -268,7 +268,7 @@ case must fail without advancing the broker. A file-backed/mock backend must
 identify itself as non-qualifying. Tests use a fake native broker; they never
 touch the user's real Keychain or request real user presence.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: FAIL because `harness_core.contracts` does not exist and the runner
 binding contract is not implemented.
@@ -437,7 +437,7 @@ non-qualifying.
 Run:
 
 ```bash
-rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest \
+env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest \
   tests.unit.test_authorities tests.unit.test_auth -v
 ```
 
@@ -462,17 +462,17 @@ conditional inverse, complete immutable worktree object identities, separately
 MAC-authenticated expected check-tail sequence/hash, and exact typed
 finalization targets.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: unit tests and existing integration suite pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core tests/unit tests/test_python_binding.sh \
+git add src/harness_core tests/unit tests/test_python_binding.sh \
   tests/run.sh runtime/schemas runtime/authority/macos-broker.swift \
   runtime/bin/ah-authority
-rtk git commit -m "feat: add versioned contracts and protected authorities"
+git commit -m "feat: add versioned contracts and protected authorities"
 ```
 
 ### Task 3: Capture complete filesystem metadata
@@ -528,7 +528,7 @@ self.assertEqual(target.read_bytes(), b"original")
 self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_safe_fs tests.unit.test_fsmeta -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_safe_fs tests.unit.test_fsmeta -v`
 
 Expected: FAIL because `capture_path` is missing.
 
@@ -588,16 +588,16 @@ installation/generation must fail before target mutation. Failed-apply rollback
 derives a one-use `VerifiedRollbackPlan` from the still-live verified install
 transaction; it never passes the raw install plan to restore.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_fsmeta -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_fsmeta -v`
 
 Expected: all metadata and rejection tests pass.
 
 - [ ] **Step 4: Commit**
 
 ```bash
-rtk git add src/harness_core/safe_fs.py src/harness_core/fsmeta.py \
+git add src/harness_core/safe_fs.py src/harness_core/fsmeta.py \
   tests/unit/test_safe_fs.py tests/unit/test_fsmeta.py
-rtk git commit -m "feat: snapshot filesystem metadata for rollback"
+git commit -m "feat: snapshot filesystem metadata for rollback"
 ```
 
 ### Task 4: Implement write-ahead transactions and fail-safe uninstall
@@ -713,7 +713,7 @@ self.assertTrue((rollback_root / transaction_id / "journal.jsonl").exists())
 Run:
 
 ```bash
-rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest \
+env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest \
   tests.unit.test_transaction tests.unit.test_publication \
   tests.unit.test_finalization tests.unit.test_authority_retirement -v
 ```
@@ -886,14 +886,14 @@ core phase machine. It never receives a caller runtime path, calls
 `shutil.rmtree`, or bypasses typed finalization. Preserve recovery state and
 print the exact resume/rollback command on failure.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: existing lifecycle tests plus new failure-injection tests pass.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/transaction.py src/harness_core/publication.py \
+git add src/harness_core/transaction.py src/harness_core/publication.py \
   src/harness_core/finalization.py src/harness_core/authority_retirement.py \
   src/harness_core/auth.py \
   tests/unit/test_transaction.py tests/unit/test_publication.py \
@@ -901,7 +901,7 @@ rtk git add src/harness_core/transaction.py src/harness_core/publication.py \
   runtime/schemas/authority-retirement-wal.v1.schema.json \
   runtime/schemas/terminal-authority-attestation.v1.schema.json \
   src/agent_harness.py
-rtk git commit -m "feat: make install and uninstall transactional"
+git commit -m "feat: make install and uninstall transactional"
 ```
 
 ### Task 5: Add collision-safe canonical asset projection
@@ -926,7 +926,7 @@ After each CREATE/UPDATE classification, inject target or parent creation,
 replacement, and symlink substitution before apply; the transaction
 precondition/witness must reject rather than overwrite.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_assets -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_assets -v`
 
 Expected: FAIL because projection planning is absent.
 
@@ -957,15 +957,15 @@ Route `install_asset_files`, Cursor rule installation, opencode compatibility as
 
 Add a fixture-home integration scenario where same-named user skills and rules pre-exist. Setup must report collisions, leave hashes unchanged, and uninstall must preserve them.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: all collision and lifecycle tests pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/assets.py tests/unit/test_assets.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: project canonical assets without collisions"
+git add src/harness_core/assets.py tests/unit/test_assets.py src/agent_harness.py tests/run.sh
+git commit -m "feat: project canonical assets without collisions"
 ```
 
 ### Task 6: Require explicit repository enrollment
@@ -1006,7 +1006,7 @@ with self.assertRaisesRegex(EnrollmentError, "not enrolled"):
     require_enrollment(runtime, repo)
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_enrollment -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_enrollment -v`
 
 Expected: FAIL because enrollment is absent.
 
@@ -1065,15 +1065,15 @@ return stable reason codes `repo-not-enrolled` or
 
 Update the MCP tools and fixture setup to enroll disposable repositories explicitly.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: negative unenrolled tests fail closed and existing flows pass after explicit fixture enrollment.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/enrollment.py tests/unit/test_enrollment.py src/agent_harness.py runtime/mcp/server.mjs tests/run.sh
-rtk git commit -m "feat: require explicit repository enrollment"
+git add src/harness_core/enrollment.py tests/unit/test_enrollment.py src/agent_harness.py runtime/mcp/server.mjs tests/run.sh
+git commit -m "feat: require explicit repository enrollment"
 ```
 
 ### Task 7: Introduce the adapter protocol and Codex adapter
@@ -1099,7 +1099,7 @@ Pass only `VerifiedAdapterReceipt` values into update/verification/removal and
 add raw mapping, forged value, and wrong-installation red cases that fail
 before planning or mutation.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_codex -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_codex -v`
 
 Expected: FAIL because the adapter protocol and Codex adapter are absent.
 
@@ -1156,15 +1156,15 @@ base config or colliding unmanaged profile files without mutation.
 
 Make `install_codex_adapters` a compatibility wrapper that requests a plan and transaction apply. Its returned JSON includes plan digest, receipt path, capability version, and collisions.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: Codex unit/integration tests and existing adapter assertions pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/adapters src/harness_core/assets.py tests/unit/test_adapter_codex.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: add transactional Codex adapter"
+git add src/harness_core/adapters src/harness_core/assets.py tests/unit/test_adapter_codex.py src/agent_harness.py tests/run.sh
+git commit -m "feat: add transactional Codex adapter"
 ```
 
 ### Task 8: Add Claude Code and Cursor adapters
@@ -1184,7 +1184,7 @@ rtk git commit -m "feat: add transactional Codex adapter"
 
 Cover `CLAUDE_CONFIG_DIR`, `CLAUDE.md` bridge, settings precedence, deny/ask/allow semantics, sandbox `failIfUnavailable`, strict MCP, required hook merge, invalid JSON refusal, resume flag replay, and preservation of user arrays.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_claude -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_claude -v`
 
 Expected: FAIL because the Claude adapter is absent.
 
@@ -1196,7 +1196,7 @@ Plan only managed blocks/entries with receipts. Required harness launches set sa
 
 Cover exact Cursor CLI identity (reject unrelated `agent`), native `.mdc` format, `failClosed: true` hooks, CLI permission merge, existing MCP JSON, IDE-vs-CLI capability fields, invalid JSON refusal, and collision preservation.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_cursor -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_cursor -v`
 
 Expected: FAIL because the Cursor adapter is absent.
 
@@ -1208,15 +1208,15 @@ Probe `agent --version` and `cursor-agent --version` but accept only Cursor-iden
 
 Replace direct writes in `install_claude_adapters` and `install_cursor_adapters` with plan/apply calls. Add receipt-based removal and host reports.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: both adapter suites, malformed-config negatives, and lifecycle integration pass.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/adapters/claude.py src/harness_core/adapters/cursor.py tests/unit/test_adapter_claude.py tests/unit/test_adapter_cursor.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: add transactional Claude and Cursor adapters"
+git add src/harness_core/adapters/claude.py src/harness_core/adapters/cursor.py tests/unit/test_adapter_claude.py tests/unit/test_adapter_cursor.py src/agent_harness.py tests/run.sh
+git commit -m "feat: add transactional Claude and Cursor adapters"
 ```
 
 ### Task 9: Add a native Oh My Pi adapter
@@ -1241,7 +1241,7 @@ owner YAML preservation, malformed owner YAML refusal without rewrite,
 cwd-only project config, native `.omp/AGENTS.md`, extension projection, skills,
 and legacy `PI_CODING_AGENT_DIR` readback without treating it as Pi.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_omp -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_adapter_omp -v`
 
 Expected: FAIL because the OMP adapter is absent.
 
@@ -1262,15 +1262,15 @@ The wrapper must wait for `ready`, negotiate the supported protocol, enforce phy
 
 Add `omp` to `agent_capabilities`, `wrapper_for`, parser choices, and conductor host limits. The initial implementation may run one OMP lane; the 4-lane ceiling is implemented in the scheduler plan.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: OMP detection/config/RPC tests pass; upstream Pi-only fixtures remain unselected.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/adapters/omp.py runtime/mcp/omp-extension.ts runtime/bin/ah-omp tests/unit/test_adapter_omp.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: add native OMP adapter"
+git add src/harness_core/adapters/omp.py runtime/mcp/omp-extension.ts runtime/bin/ah-omp tests/unit/test_adapter_omp.py src/agent_harness.py tests/run.sh
+git commit -m "feat: add native OMP adapter"
 ```
 
 
@@ -1324,7 +1324,7 @@ recovery snapshot items last. Early bulk deletion of recovery-purpose items
 must fail. Repeated recovery/uninstall is idempotent and retains the control key
 through the final lifecycle publication.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_credentials -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_credentials -v`
 
 Expected: FAIL because credential inventory and sealed migration are absent.
 
@@ -1417,8 +1417,8 @@ stdin.
 Run:
 
 ```bash
-rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_credentials -v
-rtk npm test
+env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_credentials -v
+npm test
 ```
 
 Expected: every failure restores the synthetic source, successful migration passes host-auth readback, and leak scans find no canary.
@@ -1426,8 +1426,8 @@ Expected: every failure restores the synthetic source, successful migration pass
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/credentials.py src/harness_core/fsmeta.py src/harness_core/transaction.py runtime/schemas/adapter-plan.v1.schema.json runtime/schemas/adapter-receipt.v1.schema.json tests/unit/test_credentials.py src/harness_core/adapters src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: migrate credentials to native references"
+git add src/harness_core/credentials.py src/harness_core/fsmeta.py src/harness_core/transaction.py runtime/schemas/adapter-plan.v1.schema.json runtime/schemas/adapter-receipt.v1.schema.json tests/unit/test_credentials.py src/harness_core/adapters src/agent_harness.py tests/run.sh
+git commit -m "feat: migrate credentials to native references"
 ```
 
 ### Task 11: Integrate manifests, migrations, setup, upgrade, and uninstall
@@ -1480,7 +1480,7 @@ removal. Prove raw lifecycle/retirement plans and raw cleanup inventories never
 reach mutation, and prove raw/correct-old-arbitrary-new anchor requests never
 advance.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_install_lifecycle -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_install_lifecycle -v`
 
 Expected: FAIL because integrated lifecycle orchestration is absent.
 
@@ -1613,9 +1613,9 @@ Document no-write planning, digest-bound apply, enrollment, strict doctor, fail-
 Run:
 
 ```bash
-rtk npm test
-rtk npm run preflight
-rtk git diff --check
+npm test
+npm run preflight
+git diff --check
 ```
 
 Expected: full lifecycle, source preflight, and diff checks pass.
@@ -1623,6 +1623,6 @@ Expected: full lifecycle, source preflight, and diff checks pass.
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/install.py src/harness_core/migrations.py src/harness_core/auth.py tests/unit/test_install_lifecycle.py bin/agent-harness src/agent_harness.py INSTALL.md
-rtk git commit -m "feat: integrate transactional harness lifecycle"
+git add src/harness_core/install.py src/harness_core/migrations.py src/harness_core/auth.py tests/unit/test_install_lifecycle.py bin/agent-harness src/agent_harness.py INSTALL.md
+git commit -m "feat: integrate transactional harness lifecycle"
 ```

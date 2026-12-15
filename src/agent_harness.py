@@ -41,8 +41,8 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SOURCE = SOURCE_ROOT / "runtime"
 DEFAULT_WORKSPACE = os.environ.get("AGENT_HARNESS_WORKSPACE", "default")
 DEFAULT_RUNTIME_ROOT = Path.home() / ".agent-harness" / DEFAULT_WORKSPACE
-PACKAGE_VERSION = "0.3.0"
-RELEASE_REF = "v0.3.0"
+PACKAGE_VERSION = "0.3.1"
+RELEASE_REF = "v0.3.1"
 PLAYWRIGHT_PACKAGE = "@playwright/mcp@0.0.79"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,95}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
@@ -452,7 +452,10 @@ def repo_remote(repo: Path) -> str:
     if not (repo / ".git").exists() and not (repo / ".git").is_file():
         return ""
     result = run_text(["git", "-C", str(repo), "remote", "get-url", "origin"], timeout=15)
-    return result.stdout.strip() if result.returncode == 0 else ""
+    if result.returncode:
+        return ""
+    remote = re.split(r"[?#]", result.stdout.strip(), maxsplit=1)[0]
+    return re.sub(r"^([\w+.-]+://)[^/]*@", r"\1", remote)
 
 
 def default_base_ref(repo: Path) -> str:
@@ -817,35 +820,30 @@ def install(args: argparse.Namespace) -> int:
     return 0 if check["ok"] else 1
 
 
-def install_runtime_files(root: Path, workspace: str, repo: Path | None, repo_alias: str | None, source_root: Path, *, write_adapters: bool = True) -> dict[str, Any]:
+def install_runtime_files(
+    root: Path, workspace: str, repo: Path | None, repo_alias: str | None, source_root: Path,
+    *, write_adapters: bool = True, codex_query_approvals: bool | None = None,
+) -> dict[str, Any]:
     ensure_runtime_dirs(root)
     copy_runtime_tree(root, source_root)
     write_runtime_launcher(root, source_root)
     chmod_runtime(root)
     config = load_config(root)
+    if codex_query_approvals is not None:
+        config["codex_query_approvals"] = codex_query_approvals
     config.update(
         {
             "workspace": workspace,
             "source_root": str(source_root),
             "installed_at": utc_now(),
-            "mcp": {
-                "name": f"{workspace}-agent-harness",
-                "server": str(root / "mcp" / "server.mjs"),
-            },
         }
     )
-    config.setdefault("repos", {})
-    if repo:
-        alias = repo_alias or repo_alias_from_path(repo, workspace)
-        config["repos"][alias] = {
-            "path": str(repo),
-            "default": True,
-            "origin": repo_remote(repo),
-            "added_at": utc_now(),
-        }
+    config.setdefault("mcp", {}).setdefault("name", f"{workspace}-agent-harness")
+    config["mcp"]["server"] = str(root / "mcp" / "server.mjs")
     save_config(root, config)
     if repo:
         profile_generate(argparse.Namespace(runtime_root=str(root), workspace=workspace, repo=str(repo), repo_alias=repo_alias, json=False, quiet=True))
+        config = load_config(root)
     adapters = write_adapter_snippets(root, config) if write_adapters else {"skipped": True}
     return {"config": config, "adapters": adapters}
 
@@ -889,6 +887,8 @@ def setup(args: argparse.Namespace) -> int:
             print("Setup cancelled.")
             return 1
 
+    if not args.no_register:
+        check_codex_settings(root, load_config(root).get("mcp", {}).get("name", f"{workspace}-agent-harness"))
     ensure_runtime_dirs(root)
     bundle = copy_source_bundle(root, SOURCE_ROOT, force=True)
     deps = npm_ci_for_bundle(bundle, skip=args.skip_deps)
@@ -907,7 +907,8 @@ def setup(args: argparse.Namespace) -> int:
         return 1
 
     toolchain = install_toolchain(root, bundle, toolchain_profile)
-    install_data = install_runtime_files(root, workspace, repo, args.repo_alias, bundle, write_adapters=not args.no_register)
+    install_data = install_runtime_files(root, workspace, repo, args.repo_alias, bundle,
+                                         write_adapters=not args.no_register, codex_query_approvals=args.codex_query_approvals)
     shims: dict[str, Any] = {}
     shim_dir = expand(args.shim_dir)
     if not args.no_shims:
@@ -955,6 +956,8 @@ def retry_setup_command(args: argparse.Namespace, repo: Path | None, workspace: 
     if args.force:
         parts.append("--force")
     parts.extend(["--toolchain", getattr(args, "toolchain", "full")])
+    if args.codex_query_approvals is not None:
+        parts.append("--codex-query-approvals" if args.codex_query_approvals else "--no-codex-query-approvals")
     return shlex.join(parts)
 
 
@@ -1008,8 +1011,8 @@ def summarize_user_adapters(data: Any) -> str:
         item = data.get(name)
         if not isinstance(item, dict):
             continue
-        if item.get("status") == "skipped":
-            parts.append(f"{name}=skipped")
+        if item.get("status"):
+            parts.append(f"{name}={item['status']}")
             continue
         statuses = []
         for value in item.values():
@@ -1081,12 +1084,26 @@ def write_managed_block_file(root: Path, path: Path, label: str, begin: str, end
     return {"ok": True, "status": "installed", "path": str(path), "backup": backup_path, "kind": "managed-block", "begin": begin, "end": end}
 
 
-def instruction_body(root: Path, workspace: str) -> str:
+def instruction_body(root: Path, workspace: str, *, codex: bool = False) -> str:
+    selection = f"For non-trivial work in a configured repo, use the local Agent Harness runtime for workspace `{workspace}`."
+    if codex:
+        selection = (
+            "Automatically use Agent Harness in Git repositories for multi-step changes, debugging, investigations, "
+            "reviews, cross-file work or tasks that need saved progress or rollback. Skip explanations, read-only "
+            "lookups, quick diagnostics and tiny edits. Honor explicit requests to use or skip it.\n"
+            "        - If already assigned a Harness role, do that work directly. Never start or resume a nested task.\n"
+            "        - Say `Harness auto-selected: <reason>` once before the first automatic call. "
+            "If Harness is unavailable, continue safely when possible and report the fallback.\n"
+            "        - For an unregistered repository, call `profile_generate` once or use "
+            f"`\"{root / 'bin' / 'harness'}\" profile generate --repo <root> --json`. Use the returned repo_alias.\n"
+            "        - For end-to-end work, use `orchestrate_plan` then `orchestrate_run`. Otherwise use one writer "
+            "and record progress. Use independent reviews for yellow or red risk. Use the CLI for tools missing from MCP."
+        )
     return textwrap.dedent(
         f"""
         ## Agent Harness
 
-        - For non-trivial work in a configured repo, use the local Agent Harness runtime for workspace `{workspace}`.
+        - {selection}
         - Prefer harness MCP tools when visible. Otherwise use the runtime CLI: `{root / 'bin' / 'harness'}` (or the `agent-harness`/`ah` shim).
         - Start or resume a task packet before implementation, keep code changes in a harness worktree when practical, and finish with evidence (`write_evidence` -> `evidence_doctor` -> `finish_task`).
         - Policy gates run locally: secret-file access, remote-code piping, prod-affecting actions, and un-intended connector writes are blocked; destructive commands ask first outside yolo mode.
@@ -1118,18 +1135,51 @@ def toolchain_mcp_specs(root: Path, client: str) -> list[dict[str, Any]]:
     return specs
 
 
+CODEX_QUERY_TOOLS = (
+    "agent_capabilities", "external_write_doctor", "external_write_status", "memory_query",
+    "orchestrate_status", "pr_review_status", "read_artifact", "review_status", "self_check", "status",
+)
+
+
+def check_codex_settings(root: Path, name: str) -> None:
+    """Reject ambiguous ownership before replacing any Codex files."""
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+    path = home / "config.toml"
+    if not path.exists():
+        return
+    begin, end = managed_markers("mcp", name.removesuffix("-agent-harness"), "#")
+    owned = {name, *(spec["name"] for spec in toolchain_mcp_specs(root, "codex"))}
+    inside = seen = False
+    for line in path.read_text().splitlines():
+        if line == begin and not seen:
+            inside = seen = True
+        elif line == end and inside:
+            inside = False
+        elif begin in line or end in line:
+            raise HarnessError(f"Check the Agent Harness section markers in {path}.")
+        elif line.lstrip().startswith("["):
+            table = re.sub(r"""[\s"']""", "", line.split("]", 1)[0].lstrip("[ \t")).split(".")
+            managed = len(table) >= 2 and table[0] == "mcp_servers" and table[1] in owned
+            if managed != inside:
+                raise HarnessError(f"Conflicting Codex table in {path}. Check the Harness section markers.")
+    if inside:
+        raise HarnessError(f"Missing closing Harness marker in {path}.")
+
+
 def install_codex_adapters(root: Path, config: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
-    workspace = str(config.get("workspace", root.name))
+    name = config["mcp"]["name"]
+    check_codex_settings(root, name)
+    workspace = name.removesuffix("-agent-harness")
     codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
     active_instructions = codex_home / ("AGENTS.override.md" if (codex_home / "AGENTS.override.md").exists() else "AGENTS.md")
     begin, end = managed_markers("instructions", workspace, "<!--")
     begin += " -->"
     end += " -->"
-    instructions = write_managed_block_file(root, active_instructions, "codex-instructions", begin, end, instruction_body(root, workspace))
-
     config_path_ = codex_home / "config.toml"
-    name = config["mcp"]["name"]
     mcp_begin, mcp_end = managed_markers("mcp", workspace, "#")
+    instructions = write_managed_block_file(root, active_instructions, "codex-instructions", begin, end, instruction_body(root, workspace, codex=True))
+    query_approvals = config.get("codex_query_approvals", False)
+    profile = "legacy" if query_approvals else "compact"
     server = root / "mcp" / "server.mjs"
     mcp_body = "\n".join(
         [
@@ -1137,12 +1187,16 @@ def install_codex_adapters(root: Path, config: dict[str, Any], *, force: bool = 
             f"command = {json.dumps(str(server))}",
             "startup_timeout_sec = 30",
             "tool_timeout_sec = 300",
+            *(['default_tools_approval_mode = "prompt"'] if query_approvals else []),
             "",
             f"[mcp_servers.{name}.env]",
             f"AGENT_HARNESS_ROOT = {json.dumps(str(root))}",
-            'AGENT_HARNESS_MCP_PROFILE = "compact"',
+            f'AGENT_HARNESS_MCP_PROFILE = "{profile}"',
         ]
     )
+    if query_approvals:
+        for tool in CODEX_QUERY_TOOLS:
+            mcp_body += f'\n\n[mcp_servers.{name}.tools.{tool}]\napproval_mode = "approve"'
     for spec in toolchain_mcp_specs(root, "codex"):
         mcp_body += f"\n\n[mcp_servers.{spec['name']}]\n"
         if spec.get("url"):
@@ -1763,7 +1817,13 @@ def install_user_adapters(root: Path, config: dict[str, Any], repo: Path | None,
         "opencode": attempt("opencode", command_available("opencode") or opencode_config_dir().exists(), lambda: install_opencode_adapters(root, config, force=force)),
         "pi": attempt("pi", command_available("pi") or (Path.home() / ".pi").exists(), lambda: install_pi_adapters(root, config, repo)),
     }
-    write_json(root / "state" / "adapters" / "user-adapters.json", data)
+    receipt = root / "state" / "adapters" / "user-adapters.json"
+    previous = load_json(receipt, {})
+    saved = dict(data)
+    for name, item in data.items():
+        if isinstance(item, dict) and item.get("status") == "failed" and name in previous:
+            saved[name] = previous[name]
+    write_json(receipt, saved)
     return data
 
 
@@ -2094,13 +2154,17 @@ def upgrade(args: argparse.Namespace) -> int:
         data = {"ok": True, "dry_run": True, "would_copy_source_to": str(root / SOURCE_BUNDLE_REL), "workspace": workspace, "toolchain": install_toolchain(root, SOURCE_ROOT, profile, dry_run=True)}
         print_json(data) if args.json else print(data)
         return 0
+    if not args.no_adapters:
+        check_codex_settings(root, config["mcp"]["name"])
     bundle = copy_source_bundle(root, SOURCE_ROOT, force=True)
     deps = npm_ci_for_bundle(bundle, skip=args.skip_deps)
     if not deps.get("ok"):
         data = {"ok": False, "phase": "npm-ci", "source_bundle": str(bundle), "dependency_install": deps, "fix": "Install npm or retry with --skip-deps."}
         print_json(data) if args.json else print_setup_failure(data)
         return 1
-    install_data = install_runtime_files(root, workspace, repo, default[0] if default else None, bundle, write_adapters=False)
+    # Upgrades refresh software without registering a repository or regenerating user profiles.
+    install_data = install_runtime_files(root, workspace, None, None, bundle,
+                                         write_adapters=False, codex_query_approvals=args.codex_query_approvals)
     receipt = load_json(root / "state" / "adapters" / "toolchain-receipt.json", {})
     profile = getattr(args, "toolchain", None) or receipt.get("profile", "full")
     toolchain = install_toolchain(root, bundle, profile)
@@ -2113,7 +2177,8 @@ def upgrade(args: argparse.Namespace) -> int:
     if args.json:
         print_json(data)
     else:
-        print("Upgrade complete." if check["ok"] else "Upgrade completed with issues.")
+        print("Upgrade complete." if data["ok"] else "Upgrade completed with issues.")
+        print(f"Adapters: {data['adapters']}")
         print(f"Runtime: {root}")
         print(f"Source bundle: {bundle}")
         for failure in check["failures"]:
@@ -2251,21 +2316,29 @@ def parse_codeowners(repo: Path) -> list[dict[str, Any]]:
 
 def profile_generate(args: argparse.Namespace) -> int:
     root = runtime_root(args)
-    workspace = args.workspace or root.name
     repo = git_root(expand(args.repo))
     ensure_runtime_dirs(root)
     config = load_config(root)
+    workspace = args.workspace or config.get("workspace", root.name)
     config.setdefault("repos", {})
-    alias = args.repo_alias or repo_alias_from_path(repo, workspace)
+    alias = args.repo_alias or repo_alias_from_path(repo, args.workspace or "default")
+    existing = repo_entries(config)
+    if alias in existing and existing[alias] != repo:
+        raise HarnessError(f"Repository alias {alias!r} is already taken. Choose a different --repo-alias.")
+    default = default_repo(config)
+    is_default = default is None or default[0] == alias
     config["workspace"] = workspace
     config["repos"][alias] = {
+        **config["repos"].get(alias, {}),
         "path": str(repo),
-        "default": True,
+        "default": is_default,
         "origin": repo_remote(repo),
         "profile_generated_at": utc_now(),
     }
     save_config(root, config)
     profile_dir = root / "profiles" / workspace
+    if not is_default:
+        profile_dir = profile_dir / "repos" / slugify(alias)
     profile_dir.mkdir(parents=True, exist_ok=True)
     manifest = source_manifest(repo)
     owners = parse_codeowners(repo)
@@ -2315,7 +2388,7 @@ def profile_generate(args: argparse.Namespace) -> int:
         "# Generated Specialist Seeds\n\n"
         "This profile intentionally stores source-backed seeds only. Agents derive domain lanes from changed files, CODEOWNERS, project agent docs, and connector evidence during each task.\n"
     )
-    data = {"ok": True, "profile": str(profile_dir / "profile.json"), "source_manifest": str(profile_dir / "source-manifest.json"), "owners": len(owners)}
+    data = {"ok": True, "repo_alias": alias, "profile": str(profile_dir / "profile.json"), "source_manifest": str(profile_dir / "source-manifest.json"), "owners": len(owners)}
     if getattr(args, "quiet", False):
         return 0
     if args.json:
@@ -4506,6 +4579,11 @@ def build_parser() -> argparse.ArgumentParser:
     upgrade_p.add_argument("--toolchain", choices=["full", "none"], help="Override the installed toolchain profile")
     upgrade_p.add_argument("--json", action="store_true")
     upgrade_p.set_defaults(func=upgrade)
+    for command in (setup_p, upgrade_p):
+        command.add_argument(
+            "--codex-query-approvals", action=argparse.BooleanOptionalAction,
+            help="Enable all 31 Codex MCP tools, auto-approve ten queries and prompt for every other tool",
+        )
 
     playwright_p = sub.add_parser("playwright", help="Run the pinned, integrity-verified Playwright MCP lazily")
     playwright_p.add_argument("playwright_args", nargs=argparse.REMAINDER)
@@ -4532,7 +4610,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen_p.add_argument("--repo", required=True)
     gen_p.add_argument("--repo-alias")
     gen_p.add_argument("--runtime-root")
-    gen_p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    gen_p.add_argument("--workspace")
     gen_p.add_argument("--json", action="store_true")
     gen_p.set_defaults(func=profile_generate)
 
