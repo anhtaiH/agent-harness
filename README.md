@@ -13,7 +13,7 @@ It is **not** an agent and not a service: it runs no models, hosts nothing, and 
 The install interface is a prompt. Paste this into whichever coding agent you trust with shell access:
 
 ```text
-Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.3.0/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
+Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.3.1/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
 ```
 
 The agent is the interface; deterministic scripts do the work. [INSTALL.md](INSTALL.md) walks the agent through preflight, `setup --yes --json`, verification, a smoke task, and the rollback command.
@@ -21,9 +21,9 @@ The agent is the interface; deterministic scripts do the work. [INSTALL.md](INST
 ### Install (human, direct)
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup            # interactive
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --yes      # unattended
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 setup --workspace my-product --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup            # interactive
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --yes      # unattended
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 setup --workspace my-product --yes
 ```
 
 Setup detects the current git repo and platform, creates a runtime under `~/.agent-harness/<workspace>/`, installs the credential-free engineering toolchain, copies a self-contained source bundle, creates shims, generates a repo profile, installs app adapters for the tools it finds, and runs `doctor`. Use `setup --dry-run --json` to inspect every package action, or `--toolchain none` to opt out.
@@ -75,6 +75,16 @@ Every adapter edit is marker-delimited or sha/metadata-tracked; `agent-harness u
 
 Harness MCP starts in the nine-tool `compact` lifecycle/orchestration profile. Set `AGENT_HARNESS_MCP_PROFILE=legacy` on the Harness server only when the full legacy surface is needed; the measured schema-size gate requires at least a 60% reduction.
 
+### Codex selection and approvals
+
+Codex announces `Harness auto-selected` for multi-step Git work. It skips quick questions and small edits. Ask it to use or skip the Harness at any time. The first substantial task in a new repository registers it locally. Existing repository names and the default repository stay in place.
+
+The default remains the compact profile. To give Codex access to all 31 tools and allow ten queries without a prompt, add `--codex-query-approvals` to `setup` or `upgrade`. Codex asks before using any other Harness tool. The setting persists until you pass `--no-codex-query-approvals`.
+
+The ten queries are `agent_capabilities`, `external_write_doctor`, `external_write_status`, `memory_query`, `orchestrate_status`, `pr_review_status`, `read_artifact`, `review_status`, `self_check` and `status`. These can read local task data. Some also refresh local reports.
+
+Keep personal settings outside managed blocks. Use `upgrade --no-adapters` to preserve your client files exactly. If Codex reports conflicting tables or incomplete markers, check the affected section before retrying.
+
 ## First prompts
 
 ```text
@@ -99,7 +109,7 @@ agent-harness retro           # friction report: forced finishes, top gate denia
 agent-harness clean           # prune old finished tasks/backups under a retention policy (--dry-run first)
 agent-harness open            # dashboard
 agent-harness examples        # prompt ideas
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.0 upgrade # refresh from this immutable release
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.1 upgrade # refresh from this immutable release
 agent-harness uninstall       # removes runtime and restores adapters by default (--keep-adapters to opt out)
 agent-harness uninstall --remove-owned-tools # also remove only receipt-owned toolchain installs
 ```

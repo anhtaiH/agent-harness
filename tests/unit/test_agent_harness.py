@@ -267,6 +267,110 @@ class AgentHarnessRegressionTests(unittest.TestCase):
         self.assertIn("--context=codex", specs[1]["args"])
         self.assertNotIn("env", json.dumps(specs).lower())
 
+    def test_auto_registration_preserves_workspace_and_default_repo(self):
+        parser = agent_harness.build_parser()
+        runtime = self.root / "runtime"
+        repo = init_repo(self.root / "new-repo", {"README.md": b"hello"})
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "https://user@example.invalid/org/demo.git?ref=local#fragment"], check=True)
+        original = {"path": str(self.root / "first"), "default": True}
+        agent_harness.save_config(runtime, {"workspace": "pilot", "repos": {"first": original}})
+        args = parser.parse_args(["profile", "generate", "--runtime-root", str(runtime),
+                                  "--repo", str(repo), "--json"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            agent_harness.profile_generate(args)
+        self.assertEqual(json.loads(output.getvalue())["repo_alias"], "new-repo")
+        config = agent_harness.load_config(runtime)
+        self.assertEqual(config["workspace"], "pilot")
+        self.assertEqual(config["repos"]["first"], original)
+        self.assertFalse(config["repos"]["new-repo"]["default"])
+        self.assertEqual(config["repos"]["new-repo"]["origin"], "https://example.invalid/org/demo.git")
+        self.assertFalse((runtime / "profiles" / "pilot" / "profile.json").exists())
+        args.repo_alias = "first"
+        with self.assertRaisesRegex(agent_harness.HarnessError, "alias"):
+            agent_harness.profile_generate(args)
+        self.assertEqual(agent_harness.load_config(runtime), config)
+
+    def test_codex_selection_and_optional_query_approvals(self):
+        runtime = self.root / "runtime"
+        home = self.root / "codex"
+        home.mkdir()
+        instructions = home / "AGENTS.md"
+        settings = home / "config.toml"
+        instructions.write_text("My instructions\n")
+        settings.write_text('model = "personal"\n')
+        config = {"workspace": "demo", "mcp": {"name": "demo-agent-harness"}}
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertIn("My instructions", instructions.read_text())
+            self.assertIn("Harness auto-selected", instructions.read_text())
+            self.assertIn("profile generate", instructions.read_text())
+            self.assertIn('AGENT_HARNESS_MCP_PROFILE = "compact"', settings.read_text())
+            self.assertNotIn("approval_mode", settings.read_text())
+            config["codex_query_approvals"] = True
+            agent_harness.install_codex_adapters(runtime, config)
+            enabled = settings.read_text()
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertEqual(settings.read_text(), enabled)
+            self.assertIn('model = "personal"', enabled)
+            self.assertIn('default_tools_approval_mode = "prompt"', enabled)
+            self.assertIn('AGENT_HARNESS_MCP_PROFILE = "legacy"', enabled)
+            self.assertEqual(enabled.count('approval_mode = "approve"'), 10)
+            self.assertIn(".tools.read_artifact]", enabled)
+            self.assertNotIn(".tools.run_check]", enabled)
+            self.assertNotIn(".tools.agent_run]", enabled)
+            self.assertEqual(instructions.read_text().count("Harness auto-selected"), 1)
+
+    def test_codex_rejects_ambiguous_settings_without_edits(self):
+        home = self.root / "codex"
+        home.mkdir()
+        config = {"workspace": "demo", "mcp": {"name": "demo-agent-harness"}}
+        table = "[mcp_servers.demo-agent-harness]\n"
+        end = "# <<< agent-harness:demo:mcp\n"
+        begin = "# >>> agent-harness:demo:mcp\n"
+        for text in (table, table + end, end, begin, begin + table + "[mcp_servers.other]\n" + end,
+                     '[mcp_servers."demo-agent-harness".env]\n', begin + table + end + end):
+            with self.subTest(text=text), patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                settings = home / "config.toml"
+                settings.write_text(text)
+                with self.assertRaises(agent_harness.HarnessError):
+                    agent_harness.install_codex_adapters(self.root / "runtime", config)
+                self.assertEqual(settings.read_text(), text)
+                self.assertFalse((home / "AGENTS.md").exists())
+
+    def test_codex_removes_old_toolchain_tables_when_switching_to_none(self):
+        home = self.root / "codex"
+        runtime = self.root / "runtime"
+        config = {"workspace": "demo", "mcp": {"name": "demo-agent-harness"}}
+        receipt = runtime / "state" / "adapters" / "toolchain-receipt.json"
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            agent_harness.write_json(receipt, {"profile": "full"})
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertIn("agent-harness-context7", (home / "config.toml").read_text())
+            agent_harness.write_json(receipt, {"profile": "none"})
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertNotIn("agent-harness-context7", (home / "config.toml").read_text())
+
+    def test_runtime_upgrade_keeps_custom_server_profiles_and_policy(self):
+        runtime = self.root / "runtime"
+        repo = {"path": str(self.root / "custom"), "default": True, "note": "preserve"}
+        agent_harness.save_config(runtime, {"workspace": "default", "repos": {"demo": repo},
+                                           "mcp": {"name": "pilot-agent-harness"}})
+        parser = agent_harness.build_parser()
+        for flags, enabled in ((["--codex-query-approvals"], True), ([], True),
+                               (["--no-codex-query-approvals"], False)):
+            args = parser.parse_args(["upgrade", "--no-adapters", "--toolchain", "none",
+                                      "--runtime-root", str(runtime), "--json", *flags])
+            with patch.object(agent_harness, "copy_source_bundle", return_value=PROJECT_ROOT), \
+                 patch.object(agent_harness, "npm_ci_for_bundle", return_value={"ok": True}), \
+                 patch.object(agent_harness, "collect_self_check", return_value={"ok": True}), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(agent_harness.upgrade(args), 0)
+            config = agent_harness.load_config(runtime)
+            self.assertEqual(config["repos"], {"demo": repo})
+            self.assertEqual(config["mcp"]["name"], "pilot-agent-harness")
+            self.assertEqual(config["codex_query_approvals"], enabled)
+
     def test_adapter_failure_propagates_to_setup_status(self):
         self.assertFalse(agent_harness.adapters_ok({"claude": {"status": "failed"}}))
         self.assertFalse(agent_harness.adapters_ok({"cursor": {"status": "partial"}}))
@@ -630,7 +734,7 @@ class AgentHarnessRegressionTests(unittest.TestCase):
         runtime = self.root / "runtime"
         hooks_path = self.root / ".cursor" / "hooks.json"
         bridge = agent_harness.cursor_bridge_command(runtime)
-        original_entry = {"command": "rtk hook cursor", "matcher": "Shell"}
+        original_entry = {"command": "user-shell-hook", "matcher": "Shell"}
         agent_harness.write_json(
             hooks_path,
             {

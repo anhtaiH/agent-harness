@@ -16,7 +16,7 @@ as non-qualifying test/development fixtures.
 - Stable specification: `docs/superpowers/specs/2026-07-29-durable-cross-agent-harness.md`.
 - Foundation plan must be complete and reviewed before this plan starts.
 - Use TDD and observe each named negative path fail before implementation.
-- Prefix every shell command with `rtk`.
+- Run direct shell commands.
 - Reuse the Foundation-bound canonical `AGENT_HARNESS_PYTHON` unchanged,
   revalidate that exact path as Python 3.10 or newer at plan entry, and invoke
   it only as quoted `"$AGENT_HARNESS_PYTHON"`; never rediscover or substitute
@@ -98,7 +98,7 @@ self.assertNotIn("ANTHROPIC_API_KEY", manifest.env)
 self.assertTrue(manifest.sandbox.fail_closed)
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_launch_profiles -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_launch_profiles -v`
 
 Expected: FAIL because `harness_core.launch` does not exist.
 
@@ -148,15 +148,15 @@ different worktree even when repository provenance and common directory match.
 Launch/start/exit records are authenticated task events and each
 security-relevant manifest/profile change bumps the authorization epoch.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: all four wrapper/profile tests pass and ordinary host configs remain unchanged.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/launch.py src/harness_core/credentials.py runtime/schemas/launch-manifest.v1.schema.json tests/unit/test_launch_profiles.py runtime/bin src/agent_harness.py
-rtk git commit -m "feat: add explicit harness launch profiles"
+git add src/harness_core/launch.py src/harness_core/credentials.py runtime/schemas/launch-manifest.v1.schema.json tests/unit/test_launch_profiles.py runtime/bin src/agent_harness.py
+git commit -m "feat: add explicit harness launch profiles"
 ```
 
 ### Task 2: Compose host hooks with fail-closed harness semantics
@@ -172,14 +172,14 @@ rtk git commit -m "feat: add explicit harness launch profiles"
 - Modify: `src/harness_core/adapters/omp.py`
 
 **Interfaces:**
-- Consumes: adapter hook inventory plus ordered Harness, RTK, and Headroom hook declarations.
+- Consumes: adapter hook inventory plus ordered Harness and user hook declarations.
 - Produces: `compose_hooks`, stable health probes, and normalized fail-closed results.
 
 - [ ] **Step 1: Write failing hook failure tests**
 
 Cover existing user hooks, ordering, deduplication, concurrent-hook semantics, timeout, missing executable, invalid JSON, exit 0, exit 2, unexpected nonzero, and each host bridge. Required harness launches must deny every infrastructure failure.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_hook_composition -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_hook_composition -v`
 
 Expected: current bridges fail open and tests fail.
 
@@ -188,7 +188,7 @@ Expected: current bridges fail open and tests fail.
 ```python
 @dataclass(frozen=True)
 class HookSpec:
-    owner: Literal["agent-harness", "rtk", "headroom", "user"]
+    owner: Literal["agent-harness", "user"]
     event: str
     command: tuple[str, ...]
     matcher: str | None
@@ -218,15 +218,15 @@ Host bridge serialization must preserve each host's native block protocol while 
 
 Verification probes each installed command without mutation, checks versioned receipt paths and timeouts, and reports duplicate/unreachable hooks as strict doctor failures.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: negative infrastructure cases deny and all adapter lifecycle tests pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/hooks.py tests/unit/test_hook_composition.py runtime/hooks runtime/mcp/omp-extension.ts src/harness_core/adapters
-rtk git commit -m "feat: fail closed across composed host hooks"
+git add src/harness_core/hooks.py tests/unit/test_hook_composition.py runtime/hooks runtime/mcp/omp-extension.ts src/harness_core/adapters
+git commit -m "feat: fail closed across composed host hooks"
 ```
 
 ### Task 3: Enforce exact external-write intents and readback
@@ -291,7 +291,7 @@ precondition/readback (`uncertain`). Duplicate callbacks/permit replay never
 dispatch twice; TTL expiry blocks new reservation but still permits
 reconciliation to consumed.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_write_intents -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_write_intents -v`
 
 Expected: current provider/substring matching fails the matrix.
 
@@ -411,7 +411,7 @@ approval/anchor backend, file-backed authority, stale/mismatched anchor,
 authorization-epoch/head drift, state parse error, matcher exception, duplicate
 dispatch, expired approval, or uncertain state returns a stable denial.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: all intent negatives deny; timeout-after-provider-commit becomes
 `uncertain`; duplicate reissue is blocked; reconciled status/readback consumes
@@ -420,12 +420,12 @@ or permits same-key retry; and gate verification remains green.
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/authorities.py src/harness_core/events.py \
+git add src/harness_core/authorities.py src/harness_core/events.py \
   src/harness_core/intents.py runtime/schemas/task-event.v1.schema.json \
   runtime/schemas/write-intent-approval.v1.schema.json \
   tests/unit/test_authorities.py tests/unit/test_write_intents.py \
   runtime/hooks/pre-tool-policy.py src/agent_harness.py runtime/mcp/server.mjs
-rtk git commit -m "feat: bind external write intents exactly"
+git commit -m "feat: bind external write intents exactly"
 ```
 
 ### Task 4: Add deterministic verifier specifications
@@ -467,7 +467,7 @@ with self.assertRaisesRegex(VerifierError, "argv must be an array"):
     run_verifier({"kind": "command", "command": "npm test"}, context)
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_verifiers -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_verifiers -v`
 
 Expected: FAIL because verifier specs are absent.
 
@@ -509,18 +509,18 @@ Registration also advances authorization epoch and the anchored verifier-set
 digest so earlier approvals, attempt capabilities, and completion projections
 become stale.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: a deliberate agent `QA: PASS` with failing verifier cannot satisfy strict evidence.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/verifiers.py src/harness_core/events.py \
+git add src/harness_core/verifiers.py src/harness_core/events.py \
   src/harness_core/authorities.py tests/unit/test_verifiers.py \
   runtime/schemas/real-surface-verifier.v1.schema.json \
   src/agent_harness.py runtime/mcp/server.mjs tests/run.sh
-rtk git commit -m "feat: verify tasks with declared executable specs"
+git commit -m "feat: verify tasks with declared executable specs"
 ```
 
 ### Task 5: Extend foundation authentication and hash-chain check records
@@ -562,7 +562,7 @@ anchor state and a pending anchored verifier/dispatch attempt all fail closed.
 Add forged/replayed/cross-domain anchor transitions and a correct-old/
 arbitrary-new check/task commitment; the broker must remain unchanged.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_check_chain -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_check_chain -v`
 
 Expected: current editable JSONL/stored Boolean logic fails.
 
@@ -629,17 +629,17 @@ stable findings for unavailable/file-backed authority or anchor, anchor
 mismatch/rollback, pending anchored operation, chain/checkpoint gaps, stale
 authorization epoch, and projection disagreement.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: every tamper fixture blocks evidence doctor and normal verifier records pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/auth.py src/harness_core/authorities.py \
+git add src/harness_core/auth.py src/harness_core/authorities.py \
   src/harness_core/events.py src/harness_core/checks.py \
   tests/unit/test_check_chain.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: authenticate verifier check chains"
+git commit -m "feat: authenticate verifier check chains"
 ```
 
 ### Task 6: Make task state transitions atomic and resumable
@@ -680,7 +680,7 @@ case must leave both the event chain and live anchor unchanged; a validly
 authenticated transition whose new commitment was not derived from the exact
 canonical task event is denied.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_task_state -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_task_state -v`
 
 Expected: FAIL because atomic task state does not exist.
 
@@ -724,17 +724,17 @@ to agree. Stop hooks verify canonical authenticated events plus live state;
 snapshots/indexes are consistency-checked projections only and disagreement,
 anchor unavailability, or pending intent/verifier/lease events fails closed.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: concurrent starts serialize, crash repair restores the index, and stale checks cannot finish.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/tasks.py src/harness_core/events.py \
+git add src/harness_core/tasks.py src/harness_core/events.py \
   tests/unit/test_task_state.py src/agent_harness.py \
   runtime/hooks/stop-requires-evidence.py tests/run.sh
-rtk git commit -m "feat: make task transitions durable and resumable"
+git commit -m "feat: make task transitions durable and resumable"
 ```
 
 ### Task 7: Enforce repository-scoped memory retention
@@ -761,7 +761,7 @@ during each finalizer, and caller-selected path cases. Preserve authenticated
 anchored tombstones for all verifier/qualification failures, incompletes,
 crashes, and cancellations; compaction cannot improve a streak.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_retention -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_retention -v`
 
 Expected: FAIL because retention planning does not exist.
 
@@ -789,17 +789,17 @@ authority.
 target identity. Apply reparses, fully verifies current state, and consumes only
 `VerifiedFinalizationPlan`; a digest-bound raw plan is insufficient.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: clock boundaries and path escapes pass; existing memory queries remain compatible.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/retention.py src/harness_core/finalization.py \
+git add src/harness_core/retention.py src/harness_core/finalization.py \
   src/harness_core/events.py tests/unit/test_retention.py \
   src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: enforce repository memory retention"
+git commit -m "feat: enforce repository memory retention"
 ```
 
 ### Task 8: Add the 24-lane resource-aware scheduler and writer leases
@@ -841,7 +841,7 @@ self.assertEqual(report.duplicate_writers, [])
 self.assertEqual(report.lost_jobs, [])
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_scheduler -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_scheduler -v`
 
 Expected: FAIL because scheduler/leases do not exist.
 
@@ -884,8 +884,8 @@ The integration test starts 24 harmless local child processes across the four ho
 Run:
 
 ```bash
-rtk npm test
-rtk npm run preflight
+npm test
+npm run preflight
 ```
 
 Expected: unit concurrency matrix, real stress fixture, and full preflight pass.
@@ -893,8 +893,8 @@ Expected: unit concurrency matrix, real stress fixture, and full preflight pass.
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/scheduler.py src/harness_core/leases.py \
+git add src/harness_core/scheduler.py src/harness_core/leases.py \
   src/harness_core/events.py tests/unit/test_scheduler.py \
   src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: schedule 24 agent lanes safely"
+git commit -m "feat: schedule 24 agent lanes safely"
 ```

@@ -15,7 +15,7 @@ exact Node 22.23.2 plus the installed supported Node, and Bash preflight.
 - Stable specification: `docs/superpowers/specs/2026-07-29-durable-cross-agent-harness.md`.
 - Foundation and policy/scheduler plans must be complete and reviewed first.
 - Use TDD for every source behavior and run the named negative path before implementation.
-- Prefix every shell command with `rtk`.
+- Run direct shell commands.
 - Reuse the Foundation-bound canonical `AGENT_HARNESS_PYTHON` unchanged,
   revalidate that exact path as Python 3.10 or newer at plan entry, and invoke
   it only as quoted `"$AGENT_HARNESS_PYTHON"`; never rediscover or substitute
@@ -117,7 +117,7 @@ self.assertTrue(report.ok)
 self.assertFalse(strict_doctor(report).ok)
 ```
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_doctor -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_doctor -v`
 
 Expected: FAIL because the aggregate doctor is absent.
 
@@ -155,15 +155,15 @@ Sort findings by component/code. Never include environment values, auth tokens, 
   queries the broker and live anchors; stored receipts alone are insufficient.
   MCP exposes read-only reports only.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: stable JSON fixtures pass and strict warning promotion works.
 
 - [ ] **Step 4: Commit**
 
 ```bash
-rtk git add src/harness_core/doctor.py tests/unit/test_doctor.py src/agent_harness.py runtime/mcp/server.mjs
-rtk git commit -m "feat: add strict installation and host reports"
+git add src/harness_core/doctor.py tests/unit/test_doctor.py src/agent_harness.py runtime/mcp/server.mjs
+git commit -m "feat: add strict installation and host reports"
 ```
 
 ### Task 2: Add versioned disposable live-host workflows
@@ -213,7 +213,7 @@ ambiguous committed reconciliation, and authoritative-not-committed same-key
 retry. Prove production credentials/adapters are absent and conflicting/
 changed-precondition not-committed results remain uncertain.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_live_verify -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_live_verify -v`
 
 Expected: FAIL because versioned live workflows do not exist.
 
@@ -283,20 +283,20 @@ live qualification anchor. Any crash or missing terminal event is incomplete.
 
 Seed fixtures with synthetic token patterns in process environment and host output. Persisted reports must contain only redaction markers; the test scans the complete evidence tree and fails if any sentinel survives.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_live_verify -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_live_verify -v`
 
 Expected: workflow, safety, and leak tests pass.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/live_verify.py \
+git add src/harness_core/live_verify.py \
   runtime/schemas/live-run.v1.schema.json \
   runtime/schemas/qualification-attempt.v1.schema.json \
   runtime/schemas/qualification-tail.v1.schema.json \
   runtime/templates/live-scenarios.json tests/unit/test_live_verify.py \
   src/agent_harness.py
-rtk git commit -m "feat: add disposable live-host verification"
+git commit -m "feat: add disposable live-host verification"
 ```
 
 ### Task 3: Add native Cursor IDE evidence and consecutive matrix rules
@@ -332,7 +332,7 @@ After restart, require the IDE itself to emit an authenticated cross-surface
 handoff request and the target surface to acknowledge the same anchored task
 head; CLI/orchestrator-synthesized handoff proof fails.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_surface_evidence -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_surface_evidence -v`
 
 Expected: FAIL because native Cursor surface evidence does not exist.
 
@@ -403,19 +403,19 @@ digest for individual-run validation. Any other tuple change resets the streak.
 Replay of an older qualification ledger/tail/receipt fails against the live
 anchor.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_surface_evidence -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_surface_evidence -v`
 
 Expected: invalid surface evidence and broken streaks fail; three identical complete runs qualify.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/cursor_evidence.py \
+git add src/harness_core/cursor_evidence.py \
   runtime/templates/cursor-ide-workflow.md \
   runtime/schemas/surface-evidence.v1.schema.json \
   tests/unit/test_surface_evidence.py src/harness_core/live_verify.py \
   runtime/schemas/live-run.v1.schema.json
-rtk git commit -m "feat: require native Cursor IDE evidence"
+git commit -m "feat: require native Cursor IDE evidence"
 ```
 
 ### Task 4: Add stress and rollback rehearsal workflows
@@ -480,7 +480,7 @@ passes, any old-era attempt mixed into the streak, an intervening new-era
 failure/incomplete/cancel/crash, changed post-reinstall tuple, or a report that
 collapses the pre- and post-uninstall tuple digests into one field.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_rehearsal -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_rehearsal -v`
 
 Expected: FAIL because stress and rollback rehearsal reports do not exist.
 
@@ -538,15 +538,15 @@ complete matrices as the last three allocated attempts. It must not claim
 equality with the retired pre-uninstall authority/key/anchor identities or use
 any retired attempt in the new streak.
 
-Run: `rtk npm test`
+Run: `npm test`
 
 Expected: injected restore mismatch blocks success and complete stress/rollback fixtures pass.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add src/harness_core/rehearsal.py tests/unit/test_rehearsal.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: add stress and rollback rehearsals"
+git add src/harness_core/rehearsal.py tests/unit/test_rehearsal.py src/agent_harness.py tests/run.sh
+git commit -m "feat: add stress and rollback rehearsals"
 ```
 
 
@@ -584,7 +584,7 @@ still-referenced last-known-good/recovery data.
 Crash during each exact finalizer and require forward resume without broad
 recursive deletion.
 
-Run: `rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_capabilities -v`
+Run: `env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_capabilities -v`
 
 Expected: FAIL because capability identity and proof-gated cleanup do not exist.
 
@@ -640,8 +640,8 @@ cannot finalize.
 Run:
 
 ```bash
-rtk env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_capabilities -v
-rtk npm test
+env PYTHONPATH=src "$AGENT_HARNESS_PYTHON" -m unittest tests.unit.test_capabilities -v
+npm test
 ```
 
 Expected: incomplete proof blocks deletion, exact qualified cleanup preserves canonical and last-known-good versions, and unmanaged capabilities survive.
@@ -649,8 +649,8 @@ Expected: incomplete proof blocks deletion, exact qualified cleanup preserves ca
 - [ ] **Step 6: Commit**
 
 ```bash
-rtk git add src/harness_core/capabilities.py tests/unit/test_capabilities.py src/agent_harness.py tests/run.sh
-rtk git commit -m "feat: gate capability quarantine cleanup"
+git add src/harness_core/capabilities.py tests/unit/test_capabilities.py src/agent_harness.py tests/run.sh
+git commit -m "feat: gate capability quarantine cleanup"
 ```
 
 ### Task 6: Correct documentation, glossary, and architecture decisions
@@ -679,7 +679,7 @@ rtk git commit -m "feat: gate capability quarantine cleanup"
 
 Generate CLI command names, MCP tool names, adapter names, schema IDs, and strict success rules from executable source and compare them with machine-readable fenced inventories in docs. The test must catch the known stale 29-vs-31 tool count, task-index wording, first-vs-last verdict claim, broad `verify-gates` claim, and Pi/OMP claim.
 
-Run: `rtk ./tests/test_docs.sh`
+Run: `./tests/test_docs.sh`
 
 Expected: FAIL on current documentation drift.
 
@@ -710,9 +710,9 @@ and non-qualifying uid/gid or file-backed-authority capabilities.
 Run:
 
 ```bash
-rtk ./tests/test_docs.sh
-rtk npm test
-rtk git diff --check
+./tests/test_docs.sh
+npm test
+git diff --check
 ```
 
 Expected: docs consistency, full suite, and diff checks pass.
@@ -720,8 +720,8 @@ Expected: docs consistency, full suite, and diff checks pass.
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add README.md INSTALL.md docs tests/test_docs.sh tests/run.sh
-rtk git commit -m "docs: define the durable harness contract"
+git add README.md INSTALL.md docs tests/test_docs.sh tests/run.sh
+git commit -m "docs: define the durable harness contract"
 ```
 
 ### Task 7: Harden the source release gate and compatibility matrix
@@ -767,10 +767,10 @@ manifest, evidence, or rollback snapshot enters the archive.
 Run:
 
 ```bash
-rtk ./tests/test_package.sh
-rtk ./tests/test_leaks.sh
-rtk ./tests/test_source_identity.sh
-rtk ./tests/test_compat.sh
+./tests/test_package.sh
+./tests/test_leaks.sh
+./tests/test_source_identity.sh
+./tests/test_compat.sh
 ```
 
 Expected: FAIL because the package, leak, source-identity, and compatibility
@@ -834,14 +834,14 @@ approval key or request user presence.
 Before committing, run:
 
 ```bash
-rtk npm ci --ignore-scripts
-rtk npm audit --omit=dev --audit-level=low
-rtk npm test
-rtk npm run test:package
-rtk npm run test:leaks
-rtk npm run test:source-identity
-rtk npm run test:compat
-rtk npm run preflight -- --allow-dirty-source-checks
+npm ci --ignore-scripts
+npm audit --omit=dev --audit-level=low
+npm test
+npm run test:package
+npm run test:leaks
+npm run test:source-identity
+npm run test:compat
+npm run preflight -- --allow-dirty-source-checks
 ```
 
 Expected: zero advisories, all focused tests pass, the package is
@@ -853,10 +853,10 @@ without emitting a release-qualified report.
 - [ ] **Step 5: Commit**
 
 ```bash
-rtk git add tests/test_package.sh tests/test_leaks.sh \
+git add tests/test_package.sh tests/test_leaks.sh \
   tests/test_source_identity.sh tests/test_compat.sh tests/preflight.sh \
   .github/workflows/ci.yml package.json
-rtk git commit -m "test: enforce the complete source release gate"
+git commit -m "test: enforce the complete source release gate"
 ```
 
 - [ ] **Step 6: Run the authoritative committed preflight**
@@ -864,7 +864,7 @@ rtk git commit -m "test: enforce the complete source release gate"
 Run from the now-clean committed HEAD:
 
 ```bash
-rtk npm run preflight
+npm run preflight
 ```
 
 Expected: release-mode preflight verifies the exact committed clone, recomputes
