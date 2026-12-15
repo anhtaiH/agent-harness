@@ -31,7 +31,7 @@ Notes:
 
 ### Codex preferences
 
-Keep the default compact profile unless the user requests automatic approval for queries. With `--codex-query-approvals`, Codex sees all 31 tools and automatically approves the ten queries listed in the README. Other Harness tools require a prompt. Both `setup` and `upgrade` remember the choice. Use `--no-codex-query-approvals` to return to the default.
+Keep the default compact profile unless the user requests automatic approval for queries. With `--codex-query-approvals`, Codex sees all 31 tools and automatically approves the nine queries listed in the README. The installer also writes an inactive `pr_review_status` entry for compatibility. Other Harness tools require a prompt. Both `setup` and `upgrade` remember the choice. Use `--no-codex-query-approvals` to return to the default.
 
 Use `upgrade --no-adapters` when client files must stay unchanged. Back up personal changes inside managed sections before updating adapters. If the installer reports conflicting Codex settings, preserve unrelated tables and correct the section boundaries before retrying.
 
