@@ -888,7 +888,8 @@ def setup(args: argparse.Namespace) -> int:
             return 1
 
     if not args.no_register:
-        check_codex_settings(root, load_config(root).get("mcp", {}).get("name", f"{workspace}-agent-harness"))
+        name = load_config(root).get("mcp", {}).get("name", f"{workspace}-agent-harness")
+        check_codex_settings(name, toolchain_profile)
     ensure_runtime_dirs(root)
     bundle = copy_source_bundle(root, SOURCE_ROOT, force=True)
     deps = npm_ci_for_bundle(bundle, skip=args.skip_deps)
@@ -1114,13 +1115,16 @@ def instruction_body(root: Path, workspace: str, *, codex: bool = False) -> str:
     ).strip()
 
 
+TOOLCHAIN_SERVERS = ("semble", "serena", "headroom")
+
+
 def toolchain_mcp_specs(root: Path, client: str) -> list[dict[str, Any]]:
     receipt = load_json(root / "state" / "adapters" / "toolchain-receipt.json", {})
     if receipt.get("profile") != "full":
         return []
     tools = receipt.get("tools", {})
     specs: list[dict[str, Any]] = []
-    for tool_id in ["semble", "serena", "headroom"]:
+    for tool_id in TOOLCHAIN_SERVERS:
         path = tools.get(tool_id, {}).get("path")
         if not path:
             continue
@@ -1141,14 +1145,16 @@ CODEX_QUERY_TOOLS = (
 )
 
 
-def check_codex_settings(root: Path, name: str) -> None:
+def check_codex_settings(name: str, profile: str) -> None:
     """Reject ambiguous ownership before replacing any Codex files."""
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
     path = home / "config.toml"
     if not path.exists():
         return
     begin, end = managed_markers("mcp", name.removesuffix("-agent-harness"), "#")
-    owned = {name, *(spec["name"] for spec in toolchain_mcp_specs(root, "codex"))}
+    # A full-to-none upgrade still owns the old tables inside its markers.
+    owned = {name} | {f"agent-harness-{tool}" for tool in (*TOOLCHAIN_SERVERS, "context7")}
+    requested = owned if profile == "full" else {name}
     inside = seen = False
     for line in path.read_text().splitlines():
         if line == begin and not seen:
@@ -1159,8 +1165,8 @@ def check_codex_settings(root: Path, name: str) -> None:
             raise HarnessError(f"Check the Agent Harness section markers in {path}.")
         elif line.lstrip().startswith("["):
             table = re.sub(r"""[\s"']""", "", line.split("]", 1)[0].lstrip("[ \t")).split(".")
-            managed = len(table) >= 2 and table[0] == "mcp_servers" and table[1] in owned
-            if managed != inside:
+            server = table[1] if len(table) >= 2 and table[0] == "mcp_servers" else None
+            if (inside and server not in owned) or (not inside and server in requested):
                 raise HarnessError(f"Conflicting Codex table in {path}. Check the Harness section markers.")
     if inside:
         raise HarnessError(f"Missing closing Harness marker in {path}.")
@@ -1168,7 +1174,8 @@ def check_codex_settings(root: Path, name: str) -> None:
 
 def install_codex_adapters(root: Path, config: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     name = config["mcp"]["name"]
-    check_codex_settings(root, name)
+    specs = toolchain_mcp_specs(root, "codex")
+    check_codex_settings(name, "full" if specs else "none")
     workspace = name.removesuffix("-agent-harness")
     codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
     active_instructions = codex_home / ("AGENTS.override.md" if (codex_home / "AGENTS.override.md").exists() else "AGENTS.md")
@@ -1197,7 +1204,7 @@ def install_codex_adapters(root: Path, config: dict[str, Any], *, force: bool = 
     if query_approvals:
         for tool in CODEX_QUERY_TOOLS:
             mcp_body += f'\n\n[mcp_servers.{name}.tools.{tool}]\napproval_mode = "approve"'
-    for spec in toolchain_mcp_specs(root, "codex"):
+    for spec in specs:
         mcp_body += f"\n\n[mcp_servers.{spec['name']}]\n"
         if spec.get("url"):
             mcp_body += f"url = {json.dumps(spec['url'])}"
@@ -2148,14 +2155,14 @@ def upgrade(args: argparse.Namespace) -> int:
     workspace = config.get("workspace", root.name)
     default = default_repo(config)
     repo = default[1] if default else None
+    receipt = load_json(root / "state" / "adapters" / "toolchain-receipt.json", {})
+    profile = getattr(args, "toolchain", None) or receipt.get("profile", "full")
     if args.dry_run:
-        receipt = load_json(root / "state" / "adapters" / "toolchain-receipt.json", {})
-        profile = getattr(args, "toolchain", None) or receipt.get("profile", "full")
         data = {"ok": True, "dry_run": True, "would_copy_source_to": str(root / SOURCE_BUNDLE_REL), "workspace": workspace, "toolchain": install_toolchain(root, SOURCE_ROOT, profile, dry_run=True)}
         print_json(data) if args.json else print(data)
         return 0
     if not args.no_adapters:
-        check_codex_settings(root, config["mcp"]["name"])
+        check_codex_settings(config["mcp"]["name"], profile)
     bundle = copy_source_bundle(root, SOURCE_ROOT, force=True)
     deps = npm_ci_for_bundle(bundle, skip=args.skip_deps)
     if not deps.get("ok"):
@@ -2165,8 +2172,6 @@ def upgrade(args: argparse.Namespace) -> int:
     # Upgrades refresh software without registering a repository or regenerating user profiles.
     install_data = install_runtime_files(root, workspace, None, None, bundle,
                                          write_adapters=False, codex_query_approvals=args.codex_query_approvals)
-    receipt = load_json(root / "state" / "adapters" / "toolchain-receipt.json", {})
-    profile = getattr(args, "toolchain", None) or receipt.get("profile", "full")
     toolchain = install_toolchain(root, bundle, profile)
     # Re-sync user-level adapters so newly shipped skills, subagents, hooks, and
     # settings reach the agent surfaces; managed blocks and sha-tracked assets make

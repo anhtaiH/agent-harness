@@ -338,6 +338,19 @@ class AgentHarnessRegressionTests(unittest.TestCase):
                 self.assertEqual(settings.read_text(), text)
                 self.assertFalse((home / "AGENTS.md").exists())
 
+    def test_codex_removes_old_toolchain_tables_when_switching_to_none(self):
+        home = self.root / "codex"
+        runtime = self.root / "runtime"
+        config = {"workspace": "demo", "mcp": {"name": "demo-agent-harness"}}
+        receipt = runtime / "state" / "adapters" / "toolchain-receipt.json"
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            agent_harness.write_json(receipt, {"profile": "full"})
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertIn("agent-harness-context7", (home / "config.toml").read_text())
+            agent_harness.write_json(receipt, {"profile": "none"})
+            agent_harness.install_codex_adapters(runtime, config)
+            self.assertNotIn("agent-harness-context7", (home / "config.toml").read_text())
+
     def test_runtime_upgrade_keeps_custom_server_profiles_and_policy(self):
         runtime = self.root / "runtime"
         repo = {"path": str(self.root / "custom"), "default": True, "note": "preserve"}
