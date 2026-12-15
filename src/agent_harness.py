@@ -4587,7 +4587,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (setup_p, upgrade_p):
         command.add_argument(
             "--codex-query-approvals", action=argparse.BooleanOptionalAction,
-            help="Enable all 31 Codex MCP tools, auto-approve ten queries and prompt for every other tool",
+            help="Enable all 31 Codex MCP tools, auto-approve nine queries and prompt for every other tool",
         )
 
     playwright_p = sub.add_parser("playwright", help="Run the pinned, integrity-verified Playwright MCP lazily")

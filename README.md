@@ -79,9 +79,11 @@ Harness MCP starts in the nine-tool `compact` lifecycle/orchestration profile. S
 
 Codex announces `Harness auto-selected` for multi-step Git work. It skips quick questions and small edits. Ask it to use or skip the Harness at any time. The first substantial task in a new repository registers it locally. Existing repository names and the default repository stay in place.
 
-The default remains the compact profile. To give Codex access to all 31 tools and allow ten queries without a prompt, add `--codex-query-approvals` to `setup` or `upgrade`. Codex asks before using any other Harness tool. The setting persists until you pass `--no-codex-query-approvals`.
+The default remains the compact profile. To give Codex access to all 31 tools and allow nine queries without a prompt, add `--codex-query-approvals` to `setup` or `upgrade`. Codex asks before using any other Harness tool. The setting persists until you pass `--no-codex-query-approvals`.
 
-The ten queries are `agent_capabilities`, `external_write_doctor`, `external_write_status`, `memory_query`, `orchestrate_status`, `pr_review_status`, `read_artifact`, `review_status`, `self_check` and `status`. These can read local task data. Some also refresh local reports.
+The nine queries are `agent_capabilities`, `external_write_doctor`, `external_write_status`, `memory_query`, `orchestrate_status`, `read_artifact`, `review_status`, `self_check` and `status`. These can read local task data. Some also refresh local reports.
+
+The installer writes ten approval entries for compatibility with existing configurations. The tenth entry, `pr_review_status`, has no effect because the server does not expose a tool with that name.
 
 Keep personal settings outside managed blocks. Use `upgrade --no-adapters` to preserve your client files exactly. If Codex reports conflicting tables or incomplete markers, check the affected section before retrying.
 
