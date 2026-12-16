@@ -3467,13 +3467,20 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
     # A resumed plan must meet the same review requirements as a newly generated one.
     normalize_steps(steps, len(steps) if args.max_steps is None else args.max_steps, manifest.get("risk", "auto"))
 
-    # --retry-blocked: reset blocked/failed steps to pending so an operator can
-    # push a stuck plan forward instead of the run being a permanent no-op.
+    # Pre-0.4 plans can keep an approval while a dependency is retried or after it ran again.
+    for step in steps:
+        if step["status"] != "done":
+            continue
+        parents = (by_id[dep] for dep in step["depends_on"])
+        if any(p["status"] != "done" or (p.get("finished_at") or "") > (step.get("started_at") or "") for p in parents):
+            for stale in downstream_ids(steps, step["id"]):
+                if by_id[stale]["status"] == "done":
+                    by_id[stale]["status"] = "pending"
+
     if getattr(args, "retry_blocked", False):
         reset = [s["id"] for s in steps if s["status"] in {"blocked", "failed"}]
-        for step in steps:
-            if step["status"] in {"blocked", "failed"}:
-                step["status"] = "pending"
+        for step_id in reset:
+            by_id[step_id]["status"] = "pending"
         if reset:
             orch_ledger(root, task_id, "retry-blocked", reset=reset)
         save_plan(root, task_id, plan)

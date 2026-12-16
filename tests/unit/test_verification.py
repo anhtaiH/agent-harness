@@ -281,6 +281,27 @@ class VerificationTests(unittest.TestCase):
         for role in ("worker", "qa", "reviewer", "security"):
             self.assertEqual(self.calls.count(role), 2, role)
 
+    def test_legacy_blocked_writer_cannot_reuse_approvals_on_resume(self):
+        self.plan()
+        plan = h.load_plan(self.root, "demo")
+        for step in plan["steps"]:
+            step["status"] = "done" if step["role"] in {"researcher", "qa", "reviewer"} else "blocked"
+        h.save_plan(self.root, "demo", plan)
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        self.assertCountEqual(self.calls, ["worker", "qa", "reviewer", "security", "synthesizer"])
+
+    def test_legacy_approval_before_the_last_edit_is_stale(self):
+        self.plan()
+        self.assertTrue(self.run_plan("--no-finish")["evidence_ok"])
+        plan = h.load_plan(self.root, "demo")
+        for step in plan["steps"]:
+            if step["role"] == "security":
+                step["started_at"] = "2020-01-01T00:00:00Z"
+        h.save_plan(self.root, "demo", plan)
+        self.calls.clear()
+        self.assertTrue(self.run_plan()["finished"])
+        self.assertEqual(self.calls, ["security", "synthesizer"])
+
     def test_legacy_rehearsal_cannot_run_as_a_live_plan(self):
         self.plan()
         plan = h.load_plan(self.root, "demo")

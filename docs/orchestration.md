@@ -41,7 +41,9 @@ Codex reads the model, reasoning effort and speed from its default configuration
 
 The last explicit QA or review verdict must match the role format. A verdict records an opinion. It cannot create a command result.
 
-If a client fails during a step, the conductor pauses that step. Check the client, model and any partial edits. Resume with `agent-harness orchestrate run latest --retry-blocked`. A failed client does not send completed work back to the writer. When a reviewer requests a correction, the writer must repeat the work and all downstream checks must run again. This includes any parallel review that approved the previous revision.
+If a client fails during a step, the conductor pauses that step. Check the client, model and any partial edits. Resume with `agent-harness orchestrate run latest --retry-blocked`. A failed client does not send completed work back to the writer.
+
+When a reviewer requests changes, the writer corrects the work and all downstream checks run again. This includes any parallel review that approved the previous revision. On resume, the conductor also reopens steps whose dependencies are incomplete or finished after those steps began.
 
 The conductor saves progress in `orchestration/plan.json` and `ledger.jsonl`. It limits retries and prevents concurrent runs of the same task. Use `--no-finish` to review the evidence yourself. A failed verification leaves the task open.
 
