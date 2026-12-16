@@ -193,18 +193,19 @@ grep -q "widget cache" "$RUNTIME/memory/claims.jsonl"
 "$RUNTIME/bin/harness" finish expected-negative --json | grep -q '"ok": true'
 # Atomic writes leave no temp files behind
 if ls "$RUNTIME"/tasks/*/.task.json.tmp-* >/dev/null 2>&1; then echo "atomic write left temp files" >&2; exit 1; fi
-# Concurrency: a second conductor cannot acquire a held run lock
+# Concurrency: use the installed runtime to check lock contention.
 run_bound_python - "$RUNTIME" <<'PY'
-import sys; sys.path.insert(0, "src")
-import agent_harness as a
+import sys
 from pathlib import Path
-root = Path(sys.argv[1]); (root/"tasks"/"locktest").mkdir(parents=True, exist_ok=True)
-h = a.acquire_run_lock(root, "locktest")
-assert h is not None, "lock not acquired"
-try:
-    a.acquire_run_lock(root, "locktest"); print("BUG: second lock acquired"); sys.exit(1)
-except a.HarnessError:
-    pass
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "source/agent-harness/src"))
+import agent_harness as a
+with a.acquire_run_lock(root, "locktest"):
+    try:
+        with a.acquire_run_lock(root, "locktest"):
+            raise AssertionError("second lock acquired")
+    except a.HarnessError as exc:
+        assert "already running" in str(exc)
 PY
 # Fail-open: a second task in the same repo must not evict the first's gate
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" start demo --prompt "task A" --task-id failopenA --risk green --json >/dev/null

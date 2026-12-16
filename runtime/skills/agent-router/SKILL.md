@@ -1,18 +1,14 @@
 ---
 name: agent-router
-description: Route natural-language engineering requests into the local agent harness. Use when the user describes non-trivial work in a configured repo (implement, fix, refactor, investigate, review) without naming harness mechanics - infer repo, risk, and mode, then drive the harness yourself instead of asking the user for backend commands.
+description: Choose one writer or a team for non-trivial engineering work in a configured repository. Start or resume a Harness task and verify the outcome.
 ---
 
 # Agent Router
 
 When the user describes engineering work in a harness-configured repo:
 
-1. Never ask the user to run backend paths or MCP commands; you drive the harness.
-2. If harness MCP tools are visible, call them; otherwise use the runtime CLI (`agent-harness` or `ah`).
-3. Start (`start_task` with a trusted `verify_cmd` for code changes) or resume (`resume_task` / session-start capsule) a task packet first.
-4. Infer repo, kind, risk, and mode from the request; default mode is `run`, use `yolo` only when the user grants it.
-5. If the user wants the work done end-to-end without steering ("just handle it", "run it autonomously", multi-step feature/fix), hand off to the conductor: `orchestrate_plan` then `orchestrate_run` — it manages roles, gates, fix loops, and evidence itself. Report its final JSON (finished vs blocked) back to the user.
-6. Otherwise implement in the harness worktree with exactly one writer.
-7. For yellow/red risk, run independent review lanes (harness-reviewer / harness-security subagents, or `agent_run` peer lanes) before finalizing.
-8. For external org writes (GitHub/Jira/Confluence/Slack), create an `external_write_intent` first — the policy gate blocks connector writes without one.
-9. Finish through evidence: `write_evidence` -> `evidence_doctor` -> `finish_task`.
+1. Drive the Harness through MCP or the CLI. Start or resume a packet. Save a trusted `verify_cmd` for code changes. Default to `run`. Only use `yolo` with user authorization.
+2. Keep one writer in the task worktree. For a bounded green change with a clear check, implement directly, even when the user asks for autonomous work. Record progress.
+3. Preserve requested reviews. Run independent correctness and security reviews for yellow, red, high and critical tasks. Use `orchestrate_run` for a team. It plans or resumes. Report whether the run finished or blocked.
+4. Create a matching `external_write_intent` before any authorized connector write.
+5. For direct work, run the saved check on the final files. Finish through `write_evidence` -> `evidence_doctor` -> `finish_task`. An assigned role reports to its conductor and never starts a second task.

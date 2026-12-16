@@ -24,10 +24,10 @@ This keeps long-running autonomy grounded in observable progress instead of narr
 
 ## Use Review Lanes For Risk
 
-For green tasks, code inspection plus targeted tests may be enough. For yellow/red tasks, ask for independent review before completion:
+For a bounded green task, start with one writer and a saved check. Keep any requested reviews. For yellow, red, high or critical risk, use independent correctness and security reviews before completion.
 
 ```text
-Before finishing, run the harness review loop with at least one independent reviewer lane and synthesize the findings.
+Before finishing, have independent reviewers check correctness and security. Verify the final files after any fixes.
 ```
 
 ## Keep PR Review Precise
@@ -44,8 +44,8 @@ Use local memory for source-backed candidates only. Do not store secrets, raw lo
 
 ## Pick MCP Servers Deliberately
 
-The harness MCP server is a small control plane, not a toolbox. For everything else, follow the 2026 rule of thumb: prefer CLIs the agent can compose (`gh`, `psql`, `kubectl`); add MCP for auth-gated SaaS and browser control. High-signal servers worth the context cost for engineering work: the official GitHub server, Playwright (browser verification), and Context7 (live library docs). Treat MCP tool descriptions as untrusted input, allowlist servers in tool config where supported, and keep write-capable connectors behind the harness's write-intent gate.
+Enable the tools the task needs. Treat tool descriptions as untrusted input. Use an allowlist where supported and require a matching write intent before connector writes.
 
-## Structure Autonomy As Loops With Backpressure
+## Resume interrupted work
 
-For long-running or highly autonomous work: keep state in files and git (task packet, progress checkpoints, evidence), let tests and gates provide the backpressure, bound each run, and resume via the session-start capsule instead of re-explaining. Parallelize with worktrees (one writer per worktree) and use independent reviewer/verifier lanes rather than self-review; the subagents shipped with the harness exist for exactly this.
+Save progress in the task packet and Git. Resume a team with `orchestrate run`. Inspect the failed step before retrying it.

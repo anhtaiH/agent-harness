@@ -158,6 +158,48 @@ class VerificationTests(unittest.TestCase):
         with patch.object(h, "dispatch_step", self.peer):
             return self.cli("orchestrate", "run", "demo", "--agent", "codex", "--json", *flags)
 
+    @unittest.skipIf(h.fcntl is None, "requires advisory locks")
+    def test_busy_conductor_preserves_the_owner_and_releases_on_error(self):
+        with self.assertRaisesRegex(h.HarnessError, "already running"):
+            with h.acquire_run_lock(self.root, "demo"):
+                self.run_plan()
+        lock = self.task / "orchestration/run.lock"
+        self.assertTrue(lock.read_text().startswith(f"{os.getpid()} "))
+        with h.acquire_run_lock(self.root, "demo"):
+            self.assertEqual(len(lock.read_text().splitlines()), 1)
+
+    def test_failed_planner_stops_before_dispatch_but_bad_json_can_fall_back(self):
+        (self.task / "packet.md").write_text("Check the answer")
+        result = subprocess.CompletedProcess([], 1, "", "unavailable")
+        with patch.object(h, "run_text", return_value=result):
+            with self.assertRaisesRegex(h.HarnessError, "planner.*exit"):
+                self.run_plan()
+        self.assertFalse(self.calls)
+        self.assertFalse((self.task / "orchestration/plan.json").exists())
+        result = subprocess.CompletedProcess([], 0, "invalid plan", "")
+        with patch.object(h, "run_text", return_value=result):
+            data = self.cli("orchestrate", "plan", "demo", "--agent", "codex", "--json")
+        self.assertIn("fallback", data["planner"])
+        self.assertIn("security", {s["role"] for s in data["steps"]})
+
+    def test_offline_qa_pauses_without_repeating_the_writer(self):
+        self.plan()
+        original = self.peer
+
+        def offline(root, task_id, plan, step, *args):
+            if step["role"] == "qa":
+                raise h.HarnessError("client unavailable")
+            return original(root, task_id, plan, step, *args)
+
+        self.peer = offline
+        result = self.run_plan()
+        self.assertEqual(result["blocked"], ["verify"])
+        self.assertFalse(result["finished"])
+        self.assertEqual(self.calls, ["researcher", "worker"])
+        self.peer = original
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        self.assertEqual(self.calls.count("worker"), 1)
+
     def test_qa_alone_is_not_a_command(self):
         self.manifest.pop("verify_cmd")
         self.save()
@@ -209,16 +251,68 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(h.step_gate({"role": "qa"}, "QA: PASS\nQA: FAIL")[0])
         self.plan()
         original = self.peer
+        retries = {}
 
-        def reject_once(*args, **kwargs):
-            report = original(*args, **kwargs)
+        def reject_once(root, task_id, plan, step, agent, cwd, timeout, context, route):
+            if step["attempts"] and context:
+                retries[step["role"]] = context
+            report = original(root, task_id, plan, step)
             if report == "VERDICT: APPROVE" and self.calls.count("reviewer") == 1:
                 return "VERDICT: REQUEST-CHANGES"
             return report
 
         self.peer = reject_once
         self.assertTrue(self.run_plan()["finished"])
-        self.assertEqual(self.calls.count("worker"), 2)
+        self.assertEqual(retries, {"worker": [f"review: {self.task}/orchestration/steps/review/final.md"]})
+        for role in ("worker", "qa", "reviewer", "security"):
+            self.assertEqual(self.calls.count(role), 2, role)
+
+    def test_resuming_after_security_rejection_requires_fresh_reviews(self):
+        self.plan()
+        original = self.peer
+
+        def reject_security(*args, **kwargs):
+            report = original(*args, **kwargs)
+            if report == "VERDICT: NO-BLOCKING-FINDINGS":
+                return "VERDICT: BLOCKING-FINDINGS"
+            return report
+
+        self.peer = reject_security
+        self.assertIn("implement", self.run_plan("--max-attempts", "1")["blocked"])
+        self.assertNotIn("synthesizer", self.calls)
+        self.peer = original
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        for role in ("worker", "qa", "reviewer", "security"):
+            self.assertEqual(self.calls.count(role), 2, role)
+
+    def test_legacy_blocked_writer_cannot_reuse_approvals_on_resume(self):
+        self.plan()
+        plan = h.load_plan(self.root, "demo")
+        for step in plan["steps"]:
+            step["status"] = "done" if step["role"] in {"researcher", "qa", "reviewer"} else "blocked"
+        h.save_plan(self.root, "demo", plan)
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        self.assertCountEqual(self.calls, ["worker", "qa", "reviewer", "security", "synthesizer"])
+
+    def test_legacy_approvals_before_or_tied_with_a_retry_are_stale(self):
+        self.plan()
+        self.assertTrue(self.run_plan("--no-finish")["evidence_ok"])
+        plan = h.load_plan(self.root, "demo")
+        tie = h.utc_now()
+        for step in plan["steps"]:
+            if step["role"] == "qa":
+                step.update(attempts=2, finished_at=tie)
+            if step["role"] == "reviewer":
+                step["started_at"] = tie
+            if step["role"] == "security":
+                step["started_at"] = "2020-01-01T00:00:00Z"
+        h.save_plan(self.root, "demo", plan)
+        self.calls.clear()
+        self.assertTrue(self.run_plan("--no-finish")["evidence_ok"])
+        self.assertCountEqual(self.calls, ["reviewer", "security", "synthesizer"])
+        self.calls.clear()
+        self.assertTrue(self.run_plan()["finished"])
+        self.assertEqual(self.calls, [])
 
     def test_legacy_rehearsal_cannot_run_as_a_live_plan(self):
         self.plan()

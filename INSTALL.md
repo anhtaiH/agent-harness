@@ -11,14 +11,14 @@ A local, per-user control plane under `~/.agent-harness/<workspace>/` that gives
 1. Confirm you are inside the target git repo: `git rev-parse --show-toplevel`. If not, ask the human which repo to install for.
 2. Confirm bootstrap requirements: `node --version` (>= 20), `npm --version`, `python3 --version` (>= 3.10), `git --version`.
 3. If `~/.agent-harness/` already contains a runtime for this workspace, use the versioned `upgrade` command below; the installed shim can replay its current version but cannot acquire a newer release itself.
-4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
+4. Run `env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --dry-run --json` and inspect the package-manager, pinned-package, and checksum-verified fallback actions. Do not replace these with remote-code piping.
 
 ## Install (deterministic)
 
 Run from the repo root:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --yes --json
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --yes --json
 ```
 
 Notes:
@@ -38,7 +38,7 @@ Keep the default compact profile unless the user requests automatic approval for
 Back up personal settings first. Use the existing runtime path. To keep client files unchanged, run the following command from the project.
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 upgrade --runtime-root "$HOME/.agent-harness/<workspace>" --no-adapters --json
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 upgrade --runtime-root "$HOME/.agent-harness/<workspace>" --no-adapters --json
 ```
 
 Replace `<workspace>` with the existing workspace directory. Check the toolchain profile first. Choose `--toolchain none` to keep a user-managed toolchain. To refresh managed client settings, review custom edits and omit `--no-adapters`. If the installer reports a conflict, preserve unrelated settings when correcting the managed section.

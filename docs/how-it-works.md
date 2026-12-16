@@ -84,6 +84,7 @@ sequenceDiagram
   A->>M: create/use worktree when needed
   A->>A: Implement, inspect, test
   A->>M: review_plan and review_run for riskier work
+  A->>M: run_check on the final files
   A->>M: write_evidence
   A->>M: evidence_doctor and finish_task
   M->>R: Update dashboard and artifacts
