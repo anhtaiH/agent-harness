@@ -42,6 +42,15 @@ class VerificationTests(unittest.TestCase):
     def accepted(self):
         return self.cli("evidence", "doctor", "demo", "--json")["ok"]
 
+    def test_review_plan_keeps_security_for_all_strict_risks(self):
+        for risk in ("green", "yellow", "red", "high", "critical"):
+            with self.subTest(risk=risk):
+                self.manifest["risk"] = risk
+                self.save()
+                lanes = self.cli("review", "plan", "demo")["lanes"]
+                self.assertIn("correctness", lanes)
+                self.assertEqual("security" in lanes, risk != "green")
+
     def test_only_latest_execution_of_required_command_counts(self):
         self.assertFalse(self.accepted())
         self.assertTrue(self.check("true")["ok"])

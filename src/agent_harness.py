@@ -41,12 +41,13 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SOURCE = SOURCE_ROOT / "runtime"
 DEFAULT_WORKSPACE = os.environ.get("AGENT_HARNESS_WORKSPACE", "default")
 DEFAULT_RUNTIME_ROOT = Path.home() / ".agent-harness" / DEFAULT_WORKSPACE
-PACKAGE_VERSION = "0.4.0"
+PACKAGE_VERSION = "0.4.1"
 RELEASE_REF = f"v{PACKAGE_VERSION}"
 PLAYWRIGHT_PACKAGE = "@playwright/mcp@0.0.79"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,95}$")
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
 RISK_LEVELS = {"auto", "green", "yellow", "red", "low", "medium", "high", "critical"}
+STRICT_RISK_LEVELS = {"yellow", "red", "high", "critical"}
 CODEX_ROUTE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"plan", "run", "yolo"}
 WRITE_PROVIDERS = {"confluence", "jira", "slack", "github"}
@@ -1067,7 +1068,7 @@ def backup_user_file(root: Path, path: Path, label: str) -> str | None:
         return None
     backup_dir = root / "state" / "adapters" / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    backup = backup_dir / f"{slugify(label)}-{datetime.now().strftime('%Y%m%d%H%M%S')}-{path.name}"
+    backup = backup_dir / f"{slugify(label)}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}-{path.name}"
     shutil.copy2(path, backup)
     backup.chmod(0o600)
     return str(backup)
@@ -1103,7 +1104,7 @@ def instruction_body(root: Path, workspace: str, *, codex: bool = False) -> str:
         - {selection}
         - Prefer harness MCP tools when visible. Otherwise use the runtime CLI: `{root / 'bin' / 'harness'}` (or the `agent-harness`/`ah` shim).
         - Start or resume a task packet before implementation. Save a trusted `verify_cmd` for code changes. Use one writer in a Harness worktree and record progress.
-        - For bounded green work with a clear check, do the work directly. Use `orchestrate_run` for a team. It plans or resumes. Keep independent reviews for yellow, red, high and critical risk and whenever requested.
+        - Explicitly select green only for bounded, reversible changes with a trusted check and no sensitive impact. Work directly for green. When uncertain, keep auto. Use `orchestrate_run` for a team. Keep requested reviews and independent correctness and security reviews for yellow, red, high and critical risk.
         - For direct work, run the saved check on the final files with `run_check`, then use `write_evidence` -> `evidence_doctor` -> `finish_task`.
         - Policy gates run locally: secret-file access, remote-code piping, prod-affecting actions, and un-intended connector writes are blocked; destructive commands ask first outside yolo mode.
         - For PR reviews, use the draft-only PR review flow; do not post comments unless the user explicitly asks and a matching write intent exists.
@@ -1337,28 +1338,89 @@ def restore_claude_settings(root: Path) -> dict[str, Any]:
     return {"restored": True, "path": str(settings_path), "kind": "claude-settings"}
 
 
+def adapter_receipt(state: Path) -> dict[str, Any]:
+    receipt = load_json(state, {})
+    pending = receipt.pop("pending", None)
+    if pending:
+        path = Path(pending["path"])
+        if not path.is_symlink() and path.is_file():
+            updated = pending["receipt"]
+            if updated.get("config") == str(path):
+                # Unrelated OpenCode settings may have changed since the interruption.
+                try:
+                    mcp = json.loads(path.read_text())["mcp"]
+                    servers = mcp["servers"] if updated["major"] == 2 else mcp
+                    if servers[updated["server"]] == pending["entry"]:
+                        return updated
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            elif sha256(path) == pending["sha256"]:
+                return updated
+    return receipt
+
+
+def install_adapter_file(path: Path, content: bytes, state: Path, receipt: dict[str, Any],
+                         before: bytes | None, *, entry: dict[str, Any] | None = None) -> None:
+    """Make either side of the atomic replacement recoverable after interruption."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    receipt["updated_at"] = utc_now()
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+        if before is not None:
+            tmp.chmod(path.stat().st_mode & 0o777)
+        pending = {"path": str(path), "sha256": hashlib.sha256(content).hexdigest(), "receipt": receipt, "entry": entry}
+        previous = adapter_receipt(state)
+        write_json(state, {**previous, "pending": pending})
+        try:
+            if path.is_symlink() or (path.read_bytes() if path.exists() else None) != before:
+                raise OSError(f"Adapter changed during setup: {path}")
+            os.replace(tmp, path)
+        except BaseException:
+            if tmp.exists():  # A failed swap cannot give us ownership of a later manual install.
+                write_json(state, previous)
+            raise
+        write_json(state, receipt)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def install_asset_files(root: Path, pairs: list[tuple[Path, Path]], state_name: str) -> dict[str, Any]:
     """Copy harness asset files (skills, subagents) into a tool's user directory with sha-tracked restore."""
-    installed = []
+    state = root / "state" / "adapters" / state_name
+    owned = {item["path"]: item["sha256"] for item in adapter_receipt(state).get("installed", [])}
+    skipped = []
+    count = 0
     for source, destination in pairs:
         if not source.exists():
             continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-        installed.append({"path": str(destination), "sha256": sha256(destination)})
-    metadata = {"installed": installed, "updated_at": utc_now()}
-    write_json(root / "state" / "adapters" / state_name, metadata)
-    return {"ok": True, "status": "installed", "count": len(installed), "state": state_name}
+        if destination.is_symlink() or (destination.exists() and
+                (not destination.is_file() or str(destination) not in owned)):
+            skipped.append(str(destination))
+            continue
+        before = destination.read_bytes() if destination.exists() else None
+        if before is not None and hashlib.sha256(before).hexdigest() != owned.get(str(destination)):
+            skipped.append(str(destination))
+            continue
+        content = source.read_bytes()
+        if content != before:
+            owned[str(destination)] = hashlib.sha256(content).hexdigest()
+            installed = [{"path": path, "sha256": value} for path, value in owned.items()]
+            install_adapter_file(destination, content, state, {"installed": installed}, before)
+        count += 1
+    return {"ok": True, "status": "installed" if count or not skipped else "skipped", "count": count, "state": state_name, "skipped": skipped}
 
 
 def restore_asset_files(root: Path, state_name: str) -> list[dict[str, Any]]:
-    metadata = load_json(root / "state" / "adapters" / state_name, {})
+    metadata = adapter_receipt(root / "state" / "adapters" / state_name)
     results = []
     for item in metadata.get("installed", []):
         path = Path(str(item.get("path", ""))).expanduser()
         if not path.exists():
             continue
-        if sha256(path) == item.get("sha256"):
+        if not path.is_symlink() and path.is_file() and sha256(path) == item.get("sha256"):
             path.unlink()
             parent = path.parent
             if parent.is_dir() and not any(parent.iterdir()):
@@ -1663,94 +1725,162 @@ def opencode_config_dir() -> Path:
     return base / "opencode"
 
 
-def render_opencode_plugin(root: Path) -> str:
-    template = (root / "mcp" / "opencode-plugin.mjs").read_text()
-    return template.replace("__AGENT_HARNESS_ROOT__", str(root))
+# v0.4.0 has paths but no digests in its receipts. Only claim its exact templates.
+LEGACY_BRIDGES = {
+    "pi-extension.ts": "8433025c264642309454d740356bf4af8310a6c182ad88b557c2e3d2f3ab96b3",
+    "opencode-plugin.mjs": "62cd2feee838be4e4c2a39c15b15f121c6d25c7f512a28a6219cf9326167d420",
+}
+
+
+def owns_bridge(root: Path, path: Path, template: str, receipt: dict[str, Any], key: str) -> bool:
+    if path.is_symlink() or not path.is_file() or receipt.get(key) != str(path):
+        return False
+    if "sha256" in receipt:
+        return sha256(path) == receipt["sha256"]
+    original = path.read_bytes().replace(str(root).encode(), b"__AGENT_HARNESS_ROOT__")
+    return hashlib.sha256(original).hexdigest() == LEGACY_BRIDGES[template]
+
+
+def install_bridge(root: Path, path: Path, template: str, receipt: dict[str, Any], key: str) -> dict[str, Any]:
+    source = root / "mcp" / template
+    tracked = receipt.get(key) == str(path)
+    before = path.read_bytes() if tracked and not path.is_symlink() and path.is_file() else None
+    if not source.is_file() or path.is_symlink() or (path.exists() and not owns_bridge(root, path, template, receipt, key)):
+        return {"ok": False, "status": "skipped", "path": str(path), "reason": "missing template or unmanaged or modified bridge"}
+    content = source.read_text().replace('"__AGENT_HARNESS_ROOT__"', json.dumps(str(root))).encode()
+    state = root / "state" / "adapters" / ("pi.json" if key == "extension" else "opencode.json")
+    updated = {**receipt, key: str(path), "sha256": hashlib.sha256(content).hexdigest()}
+    install_adapter_file(path, content, state, updated, before)
+    receipt.update(updated)
+    return {"ok": True, "status": "installed", "path": str(path), "kind": "policy-bridge"}
+
+
+def opencode_major() -> int | None:
+    try:
+        proc = run_text(["opencode", "--version"], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.match(r"^(?:opencode\s+)?v?(\d+)\.(\d+)\.(\d+)\b", proc.stdout.strip(), re.I)
+    if proc.returncode or not match:
+        return None
+    version = tuple(map(int, match.groups()))
+    # Older V1 plugins expect a function export. Leave them in place.
+    return version[0] if (1, 18, 29) <= version < (3, 0, 0) else None
+
+
+def opencode_entry(root: Path, major: int) -> dict[str, Any]:
+    entry = {
+        "type": "local",
+        "command": ["node", str(root / "mcp" / "server.mjs")],
+        "environment": {"AGENT_HARNESS_ROOT": str(root)},
+    }
+    if major == 1:
+        entry["enabled"] = True
+    return entry
+
+
+def install_opencode_mcp(root: Path, path: Path, name: str, receipt: dict[str, Any], force: bool, major: int) -> dict[str, Any]:
+    def skip(reason: str) -> dict[str, Any]:
+        return {"ok": False, "status": "skipped", "path": str(path), "reason": reason}
+
+    if path.with_suffix(".jsonc").exists() or path.is_symlink():
+        return skip("JSONC or symlink in use. Merge MCP manually.")
+    try:
+        before = path.read_bytes() if path.exists() else None
+        data = json.loads(before.decode("utf-8")) if before is not None else {"$schema": "https://opencode.ai/config.json"}
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return skip("Invalid opencode.json")
+    if not isinstance(data, dict) or not isinstance(data.get("mcp", {}), dict):
+        return skip("Invalid OpenCode MCP configuration")
+    mcp = data.setdefault("mcp", {})
+    if major == 2:
+        if any(key != "servers" and isinstance(value, dict) for key, value in mcp.items()):
+            return skip("Existing V1 or mixed configuration. Migrate it before setup.")
+        servers = mcp.setdefault("servers", {})
+        if not isinstance(servers, dict) or "type" in servers:
+            return skip("Ambiguous mcp.servers configuration")
+    else:
+        if "servers" in mcp:
+            return skip("Ambiguous mcp.servers configuration")
+        servers = mcp
+    entry = opencode_entry(root, major)
+    if name in servers and servers[name] == entry:
+        return {"ok": True, "status": "unchanged", "path": str(path), "server": name}
+    if name in servers and not force:
+        return skip("Existing MCP entry left unchanged. Use --force to replace.")
+    backup = backup_user_file(root, path, "opencode-config")
+    updated = dict(receipt, config=str(path), server=name, major=major)
+    if name in servers:
+        updated["previous"] = backup
+    else:
+        updated.pop("previous", None)
+    servers[name] = entry
+    state = root / "state" / "adapters" / "opencode.json"
+    install_adapter_file(path, (json.dumps(data, indent=2) + "\n").encode(), state, updated, before, entry=entry)
+    receipt.clear()
+    receipt.update(updated)
+    return {"ok": True, "status": "installed", "path": str(path), "kind": "opencode-mcp", "server": name, "backup": backup}
 
 
 def install_opencode_adapters(root: Path, config: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+    major = opencode_major()
+    if major is None:
+        return {"status": "skipped", "reason": "Could not verify OpenCode 1.18.29+ or V2. Existing adapters left in place. Check opencode --version."}
     workspace = str(config.get("workspace", root.name))
     opencode_dir = opencode_config_dir()
+    state = root / "state" / "adapters" / "opencode.json"
+    receipt = adapter_receipt(state)
     result: dict[str, Any] = {}
-
     begin, end = managed_markers("instructions", workspace, "<!--")
-    begin += " -->"
-    end += " -->"
-    result["instructions"] = write_managed_block_file(root, opencode_dir / "AGENTS.md", "opencode-instructions", begin, end, instruction_body(root, workspace))
-
-    config_file = opencode_dir / "opencode.json"
-    name = config["mcp"]["name"]
-    server_entry = {
-        "type": "local",
-        "command": ["node", str(root / "mcp" / "server.mjs")],
-        "enabled": True,
-        "environment": {"AGENT_HARNESS_ROOT": str(root)},
-    }
-    if (opencode_dir / "opencode.jsonc").exists() and not config_file.exists():
-        result["mcp"] = {"ok": False, "status": "skipped", "path": str(opencode_dir / "opencode.jsonc"), "reason": "opencode.jsonc in use; merge the MCP snippet manually"}
-    elif config_file.exists():
-        try:
-            data = json.loads(config_file.read_text())
-        except json.JSONDecodeError as exc:
-            result["mcp"] = {"ok": False, "status": "skipped", "path": str(config_file), "reason": f"existing opencode.json is invalid JSON: {exc}"}
-            data = None
-        if data is not None:
-            backup = backup_user_file(root, config_file, "opencode-config")
-            servers = data.setdefault("mcp", {})
-            if name in servers and not force and servers[name] != server_entry:
-                result["mcp"] = {"ok": False, "status": "skipped", "path": str(config_file), "reason": "existing mcp entry left unchanged; use --force to replace"}
-            else:
-                servers[name] = server_entry
-                config_file.write_text(json.dumps(data, indent=2) + "\n")
-                result["mcp"] = {"ok": True, "status": "installed", "path": str(config_file), "kind": "opencode-mcp", "server": name, "backup": backup}
-    else:
-        config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text(json.dumps({"$schema": "https://opencode.ai/config.json", "mcp": {name: server_entry}}, indent=2) + "\n")
-        result["mcp"] = {"ok": True, "status": "installed", "path": str(config_file), "kind": "opencode-mcp", "server": name}
-
-    plugin_path = opencode_dir / "plugins" / "agent-harness.js"
-    plugin_source = root / "mcp" / "opencode-plugin.mjs"
-    if plugin_source.exists():
-        plugin_path.parent.mkdir(parents=True, exist_ok=True)
-        plugin_path.write_text(render_opencode_plugin(root))
-        result["plugin"] = {"ok": True, "status": "installed", "path": str(plugin_path), "kind": "managed-file"}
-    else:
-        result["plugin"] = {"ok": False, "status": "skipped", "reason": "plugin template missing from runtime"}
+    result["mcp"] = install_opencode_mcp(root, opencode_dir / "opencode.json", config["mcp"]["name"], receipt, force, major)
+    if not result["mcp"]["ok"] and load_json(state, {}).get("pending", {}).get("entry") is not None:
+        # The plugin shares this receipt. Keep the recovery record until MCP can be checked.
+        return {**result, "status": "skipped", "reason": result["mcp"]["reason"]}
+    try:
+        result["plugin"] = install_bridge(root, opencode_dir / "plugins" / "agent-harness.js", "opencode-plugin.mjs", receipt, "plugin")
+    except OSError as exc:
+        result["plugin"] = {"ok": False, "status": "failed", "reason": str(exc)}
     result["skills"] = install_asset_files(root, skill_asset_pairs(root, opencode_dir / "skills"), "opencode-skills.json")
-
-    write_json(root / "state" / "adapters" / "opencode.json", {"config": str(config_file), "server": name, "plugin": str(plugin_path) if plugin_source.exists() else "", "updated_at": utc_now()})
+    result["instructions"] = write_managed_block_file(root, opencode_dir / "AGENTS.md", "opencode-instructions", begin + " -->", end + " -->", instruction_body(root, workspace))
     return result
 
 
 def restore_opencode_adapters(root: Path) -> list[dict[str, Any]]:
-    metadata = load_json(root / "state" / "adapters" / "opencode.json", {})
+    metadata = adapter_receipt(root / "state" / "adapters" / "opencode.json")
     results: list[dict[str, Any]] = []
-    if not metadata:
-        return results
-    config_file = Path(str(metadata.get("config", ""))).expanduser()
-    name = str(metadata.get("server", ""))
-    if config_file.exists() and name:
+    path = Path(metadata.get("config", ""))
+    name = metadata.get("server")
+    major = metadata.get("major", 1)
+    if path.is_file() and not path.is_symlink() and name:
         try:
-            data = json.loads(config_file.read_text())
-            servers = data.get("mcp", {})
-            if isinstance(servers, dict) and name in servers:
-                servers.pop(name)
-                if not servers:
-                    data.pop("mcp", None)
-                config_file.write_text(json.dumps(data, indent=2) + "\n")
-                results.append({"path": str(config_file), "restored": True, "kind": "opencode-mcp"})
-        except json.JSONDecodeError:
-            results.append({"path": str(config_file), "restored": False, "kind": "opencode-mcp", "reason": "invalid JSON"})
-    plugin_path = Path(str(metadata.get("plugin", ""))).expanduser()
-    if plugin_path.exists() and "agent-harness" in plugin_path.read_text(errors="replace"):
+            data = json.loads(path.read_text())
+            mcp = data.get("mcp") if isinstance(data, dict) else None
+            servers = mcp.get("servers") if major == 2 and isinstance(mcp, dict) else mcp
+            if isinstance(servers, dict) and servers.get(name) == opencode_entry(root, major):
+                if metadata.get("previous"):
+                    previous = json.loads(Path(metadata["previous"]).read_text())["mcp"]
+                    servers[name] = (previous["servers"] if major == 2 else previous)[name]
+                else:
+                    servers.pop(name)
+                if major == 2 and not servers:
+                    mcp.pop("servers")
+                if not mcp:
+                    data.pop("mcp")
+                path.write_text(json.dumps(data, indent=2) + "\n")
+                results.append({"path": str(path), "restored": True, "kind": "opencode-mcp"})
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            if metadata.get("previous"):
+                raise HarnessError("Cannot safely restore the previous OpenCode server. Check the config and backup before uninstalling.") from exc
+            results.append({"path": str(path), "restored": False, "kind": "opencode-mcp", "reason": "invalid config or backup"})
+    plugin_path = Path(metadata.get("plugin", ""))
+    if owns_bridge(root, plugin_path, "opencode-plugin.mjs", metadata, "plugin"):
         plugin_path.unlink()
         results.append({"path": str(plugin_path), "restored": True, "kind": "opencode-plugin"})
-    results.extend(restore_asset_files(root, "opencode-skills.json"))
     return results
 
 
 def install_pi_adapters(root: Path, config: dict[str, Any], repo: Path | None) -> dict[str, Any]:
-    """pi is CLI-first (no MCP): instructions via APPEND_SYSTEM.md, policy via a tool_call extension, skills via .agents/skills."""
+    """Use the CLI, APPEND_SYSTEM.md, a tool_call extension and project skills."""
     workspace = str(config.get("workspace", root.name))
     pi_agent_dir = Path.home() / ".pi" / "agent"
     result: dict[str, Any] = {}
@@ -1758,30 +1888,27 @@ def install_pi_adapters(root: Path, config: dict[str, Any], repo: Path | None) -
     begin, end = managed_markers("instructions", workspace, "<!--")
     begin += " -->"
     end += " -->"
-    result["instructions"] = write_managed_block_file(root, pi_agent_dir / "APPEND_SYSTEM.md", "pi-instructions", begin, end, instruction_body(root, workspace))
 
-    extension_source = root / "mcp" / "pi-extension.ts"
-    if extension_source.exists():
-        extension_path = pi_agent_dir / "extensions" / "agent-harness.ts"
-        extension_path.parent.mkdir(parents=True, exist_ok=True)
-        extension_path.write_text(extension_source.read_text().replace("__AGENT_HARNESS_ROOT__", str(root)))
-        write_json(root / "state" / "adapters" / "pi.json", {"extension": str(extension_path), "updated_at": utc_now()})
-        result["extension"] = {"ok": True, "status": "installed", "path": str(extension_path), "kind": "managed-file"}
+    state = root / "state" / "adapters" / "pi.json"
+    receipt = adapter_receipt(state)
+    result["extension"] = install_bridge(root, pi_agent_dir / "extensions" / "agent-harness.ts", "pi-extension.ts", receipt, "extension")
 
     if repo:
         pairs = skill_asset_pairs(root, repo / ".agents" / "skills")
         result["skills"] = install_asset_files(root, pairs, "pi-skills.json")
-        add_git_info_exclude(repo, [".agents/skills/" + source.parent.name + "/" for source, _ in pairs] or [".agents/skills/"])
+        skipped = result["skills"]["skipped"]
+        add_git_info_exclude(repo, [".agents/skills/" + source.parent.name + "/" for source, dest in pairs if str(dest) not in skipped])
     else:
         result["skills"] = {"status": "skipped", "reason": "no repo configured"}
+    result["instructions"] = write_managed_block_file(root, pi_agent_dir / "APPEND_SYSTEM.md", "pi-instructions", begin, end, instruction_body(root, workspace))
     return result
 
 
 def restore_pi_adapters(root: Path) -> list[dict[str, Any]]:
-    metadata = load_json(root / "state" / "adapters" / "pi.json", {})
+    metadata = adapter_receipt(root / "state" / "adapters" / "pi.json")
     results: list[dict[str, Any]] = []
     extension_path = Path(str(metadata.get("extension", ""))).expanduser()
-    if metadata.get("extension") and extension_path.exists() and "agent harness" in extension_path.read_text(errors="replace").lower():
+    if owns_bridge(root, extension_path, "pi-extension.ts", metadata, "extension"):
         extension_path.unlink()
         results.append({"path": str(extension_path), "restored": True, "kind": "pi-extension"})
     return results
@@ -1826,7 +1953,7 @@ def install_user_adapters(root: Path, config: dict[str, Any], repo: Path | None,
     previous = load_json(receipt, {})
     saved = dict(data)
     for name, item in data.items():
-        if isinstance(item, dict) and item.get("status") == "failed" and name in previous:
+        if isinstance(item, dict) and item.get("status") in {"failed", "skipped"} and name in previous:
             saved[name] = previous[name]
     write_json(receipt, saved)
     return data
@@ -1840,13 +1967,12 @@ def write_adapter_snippets(root: Path, config: dict[str, Any]) -> dict[str, Any]
     (snippets / "codex-mcp.json").write_text(json.dumps({"mcpServers": {name: {"command": mcp_command, "env": {"AGENT_HARNESS_ROOT": str(root)}}}}, indent=2) + "\n")
     (snippets / "claude-mcp.txt").write_text(f"claude mcp add --transport stdio --scope user --env AGENT_HARNESS_ROOT={root} {name} -- {mcp_command}\n")
     (snippets / "cursor-mcp.json").write_text(json.dumps({"mcpServers": {name: {"command": mcp_command, "env": {"AGENT_HARNESS_ROOT": str(root)}}}}, indent=2) + "\n")
-    (snippets / "opencode-mcp.json").write_text(
-        json.dumps({"mcp": {name: {"type": "local", "command": ["node", mcp_command], "enabled": True, "environment": {"AGENT_HARNESS_ROOT": str(root)}}}}, indent=2) + "\n"
-    )
+    write_json(snippets / "opencode-mcp.json", {"mcp": {name: opencode_entry(root, 1)}})
+    write_json(snippets / "opencode-v2-mcp.json", {"mcp": {"servers": {name: opencode_entry(root, 2)}}})
     (snippets / "gemini-mcp.json").write_text(json.dumps({"mcpServers": {name: {"command": "node", "args": [mcp_command], "env": {"AGENT_HARNESS_ROOT": str(root)}}}}, indent=2) + "\n")
     (snippets / "pi.md").write_text(
         "# pi setup\n\n"
-        "pi is CLI-first and has no MCP client. Setup installs these automatically when ~/.pi exists:\n\n"
+        "This adapter uses the Harness CLI and leaves Pi MCP settings alone. Setup installs:\n\n"
         f"- Instructions block in ~/.pi/agent/APPEND_SYSTEM.md\n"
         f"- Policy-gate extension at ~/.pi/agent/extensions/agent-harness.ts\n"
         f"- Harness skills under <repo>/.agents/skills/ (git-excluded)\n\n"
@@ -1858,6 +1984,7 @@ def write_adapter_snippets(root: Path, config: dict[str, Any]) -> dict[str, Any]
         "claude": str(snippets / "claude-mcp.txt"),
         "cursor": str(snippets / "cursor-mcp.json"),
         "opencode": str(snippets / "opencode-mcp.json"),
+        "opencode_v2": str(snippets / "opencode-v2-mcp.json"),
         "gemini": str(snippets / "gemini-mcp.json"),
         "pi": str(snippets / "pi.md"),
     }
@@ -1935,6 +2062,7 @@ def restore_user_adapters(root: Path) -> dict[str, Any]:
     data = load_json(root / "state" / "adapters" / "user-adapters.json", {})
     workspace = str(load_config(root).get("workspace", root.name))
     results: list[dict[str, Any]] = []
+    results.extend(restore_opencode_adapters(root))
     for item in flatten_adapter_entries(data):
         path_text = item.get("path")
         begin = item.get("begin")
@@ -1950,7 +2078,7 @@ def restore_user_adapters(root: Path) -> dict[str, Any]:
                 else:
                     path.write_text(new_text)
                     results.append({"path": str(path), "restored": True, "kind": "managed-block"})
-        elif path_text and kind == "managed-file":
+        elif path_text and kind == "managed-file" and Path(path_text).name == "agent-harness.mdc":
             path = Path(path_text).expanduser()
             if path.exists() and "Agent Harness" in path.read_text(errors="replace"):
                 path.unlink()
@@ -1985,7 +2113,6 @@ def restore_user_adapters(root: Path) -> dict[str, Any]:
     results.append(restore_cursor_cli_permissions(root) | {"kind": "cursor-cli-permissions"})
     for state_name in ["claude-skills.json", "claude-agents.json", "codex-skills.json", "opencode-skills.json", "pi-skills.json"]:
         results.extend(restore_asset_files(root, state_name))
-    results.extend(restore_opencode_adapters(root))
     results.extend(restore_pi_adapters(root))
     return {"ok": True, "results": results}
 
@@ -2018,7 +2145,7 @@ def uninstall(args: argparse.Namespace) -> int:
         tools = remove_owned_tools(root, source_root, dry_run=True) if remove_tools else {"skipped": True}
         data = {"ok": True, "dry_run": True, "would_remove": str(root), "would_restore_adapters": restore, "owned_tools": tools}
     else:
-        restored = {"shims": restore_shims(root), "user_adapters": restore_user_adapters(root)} if restore else {"skipped": "kept by --keep-adapters"}
+        restored = {"user_adapters": restore_user_adapters(root), "shims": restore_shims(root)} if restore else {"skipped": "kept by --keep-adapters"}
         tools = remove_owned_tools(root, source_root) if remove_tools else {"skipped": True}
         if remove_tools and not tools["ok"]:
             data = {"ok": False, "removed": False, "runtime_root": str(root), "restored_adapters": restored, "owned_tools": tools}
@@ -2098,6 +2225,7 @@ def where_command(args: argparse.Namespace) -> int:
         "claude": root / "state" / "adapter-snippets" / "claude-mcp.txt",
         "cursor": root / "state" / "adapter-snippets" / "cursor-mcp.json",
         "opencode": root / "state" / "adapter-snippets" / "opencode-mcp.json",
+        "opencode_v2": root / "state" / "adapter-snippets" / "opencode-v2-mcp.json",
         "gemini": root / "state" / "adapter-snippets" / "gemini-mcp.json",
         "pi": root / "state" / "adapter-snippets" / "pi.md",
     }
@@ -2135,7 +2263,7 @@ def where_command(args: argparse.Namespace) -> int:
         else:
             print("- none configured")
         print("Adapter snippets:")
-        for name in ["codex", "claude", "cursor", "opencode", "gemini", "pi"]:
+        for name in ["codex", "claude", "cursor", "opencode", "opencode_v2", "gemini", "pi"]:
             item = data["adapters"][name]
             state = "ready" if item["exists"] else "not written"
             print(f"- {name.title()}: {item['path']} ({state})")
@@ -2169,7 +2297,7 @@ def upgrade(args: argparse.Namespace) -> int:
         return 1
     # Upgrades refresh software without registering a repository or regenerating user profiles.
     install_data = install_runtime_files(root, workspace, None, None, bundle,
-                                         write_adapters=False, codex_query_approvals=args.codex_query_approvals)
+                                         write_adapters=not args.no_adapters, codex_query_approvals=args.codex_query_approvals)
     toolchain = install_toolchain(root, bundle, profile)
     # Re-sync user-level adapters so newly shipped skills, subagents, hooks, and
     # settings reach the agent surfaces; managed blocks and sha-tracked assets make
@@ -2516,7 +2644,7 @@ def start_task(args: argparse.Namespace) -> int:
     }
     (task_path / "packet.md").write_text(render_template(root, "task-packet.md", values))
     (task_path / "progress.md").write_text(render_template(root, "progress.md", values))
-    if args.risk in {"yellow", "red", "high", "critical"}:
+    if args.risk in STRICT_RISK_LEVELS:
         (task_path / "contract.md").write_text(render_template(root, "sprint-contract.md", values))
     set_active_task(root, repo, task_id, args.mode)
     write_status(root, task_id)
@@ -2778,9 +2906,6 @@ def evidence_failures(text: str) -> list[str]:
     return failures
 
 
-STRICT_RISK_LEVELS = {"yellow", "red", "high", "critical"}
-
-
 def strict_evidence_failures(root: Path, task_id: str, manifest: dict[str, Any]) -> list[str]:
     required = manifest.get("verify_cmd")
     checks = load_checks(root, task_id)
@@ -3001,9 +3126,9 @@ def review_plan(args: argparse.Namespace) -> int:
     task_id = latest_task_id(root) if args.task_id == "latest" else valid_task_id(args.task_id)
     review_dir = task_dir(root, task_id) / "reviews" / f"review-{datetime.now().strftime('%Y%m%d%H%M%S')}"
     review_dir.mkdir(parents=True, exist_ok=True)
-    lanes = ["scope", "tests", "standards"]
+    lanes = ["scope", "correctness", "tests", "standards"]
     manifest = load_json(task_dir(root, task_id) / "task.json", {})
-    if manifest.get("risk") in {"red", "critical", "high"}:
+    if manifest.get("risk") in STRICT_RISK_LEVELS:
         lanes.append("security")
     plan = {"task_id": task_id, "run_id": review_dir.name, "lanes": [{"lane": lane, "agent": "auto", "status": "planned"} for lane in lanes], "created_at": utc_now()}
     write_json(review_dir / "plan.json", plan)
@@ -4140,7 +4265,12 @@ def clean(args: argparse.Namespace) -> int:
 
     backups = root / "state" / "adapters" / "backups"
     if backups.is_dir():
+        receipt = load_json(backups.parent / "opencode.json", {})
+        pending = receipt.get("pending", {}).get("receipt", {})
+        active = {Path(item.get("previous") or "").name for item in (receipt, pending)}
         for backup in backups.iterdir():
+            if backup.name in active:
+                continue
             try:
                 if datetime.fromtimestamp(backup.stat().st_mtime, timezone.utc) < cutoff:
                     removed["adapter_backups"].append(backup.name)

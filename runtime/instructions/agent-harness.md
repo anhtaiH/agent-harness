@@ -13,7 +13,7 @@ Use this harness for non-trivial agentic engineering work in the configured work
 
 ## Choose the workflow
 
-Use one writer for bounded green work with a trusted check. A request to work autonomously does not require a team. Keep any requested reviews. If scope or risk grows, pause and reassess before editing further.
+Set `risk: green` explicitly only for bounded, reversible changes with a trusted check and no sensitive impact. When uncertain, keep `auto`, which selects yellow for ordinary implementation. Work directly with one writer for green. Keep requested reviews. Reassess if scope grows.
 
 Use `orchestrate_run` when several roles are needed. It creates a plan or resumes the saved one. Use `orchestrate_plan` to inspect a new plan before execution. An assigned role must never start another Harness task.
 
@@ -24,7 +24,7 @@ Use `orchestrate_run` when several roles are needed. It creates a plan or resume
 - Use exactly one writer for implementation.
 - Use a harness-managed worktree for implementation unless the packet explicitly says otherwise.
 - Record progress checkpoints at meaningful boundaries (`record_progress`).
-- Run independent review lanes for risky implementation: `harness-reviewer`, `harness-verifier`, and `harness-security` subagents where supported, or cross-tool peer lanes via `agent_run`.
+- Require independent correctness and security reviews for yellow, red, high and critical risk. Use subagents where supported or cross-tool peer lanes via `agent_run`.
 - Record the final command with `run_check` or `agent-harness run-check <task-id>`. A saved check must match its expected exit on the current checkout. A review alone cannot pass it.
 - Use `write_evidence`, `evidence_doctor` and `finish_task` in order. Cite sources for read-only work. Mark skipped checks as unverified.
 

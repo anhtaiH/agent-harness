@@ -238,7 +238,7 @@ server.addTool({
     description: safeText,
     task_id: z.string().optional(),
     kind: z.string().optional(),
-    risk: z.string().optional(),
+    risk: z.string().optional().describe("Select green explicitly only for bounded, reversible changes with a trusted check and no sensitive impact. Keep auto if uncertain."),
     mode: z.enum(["plan", "run", "yolo"]).optional(),
     verify_cmd: z.string().min(1).optional(),
     verify_exit: z.number().int().min(0).max(125).optional(),

@@ -5,7 +5,7 @@
 Run setup from inside a git repo or pass a repo path:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --repo /path/to/repo
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --repo /path/to/repo
 ```
 
 ## Dependency Install Fails
@@ -16,13 +16,13 @@ Run:
 
 ```bash
 npm --version
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --yes
 ```
 
 For a CLI-only install while debugging npm:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --yes --skip-deps
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --yes --skip-deps
 ```
 
 MCP features require Node dependencies, so use `--skip-deps` only as a temporary fallback.
@@ -58,7 +58,7 @@ Semble, Serena, Headroom, and unauthenticated Context7 are configured for suppor
 Setup skips existing non-harness files instead of overwriting them. Re-run with a different shim directory:
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --yes --shim-dir /path/to/bin
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --yes --shim-dir /path/to/bin
 ```
 
 Use `--force` only when you are replacing a managed harness shim.
@@ -75,8 +75,8 @@ All cases must pass. If a real session still is not gated:
 
 - Claude Code: check `~/.claude/settings.json` contains the harness `hooks` entries (rerun setup if a tool update reset them; hooks changes require a new session).
 - Cursor: check `~/.cursor/hooks.json` lists `cursor-bridge.py` once under `preToolUse`.
-- opencode: check `~/.config/opencode/plugins/agent-harness.js` exists; run `opencode run --print-logs` to see plugin errors.
-- pi: check `~/.pi/agent/extensions/agent-harness.ts` exists.
+- OpenCode: check `~/.config/opencode/plugins/agent-harness.js` and inspect `opencode run --print-logs`. Check `opencode --version` and [the MCP layout](app-integrations.md). A first `opencode mcp list` against a cold V2 server can return before startup completes. Retry against the same running server.
+- Pi: check `~/.pi/agent/extensions/agent-harness.ts` in the active agent directory and confirm extension loading is enabled.
 
 If the Stop gate blocks a session you consider done: finish properly (`write_evidence` → `evidence_doctor` → `finish_task`), or abandon explicitly (`finish_task --force`), or set `AGENT_HARNESS_SKIP_STOP_GATE=1` for that session. Active tasks expire after 24h, so a forgotten task never nags forever.
 
