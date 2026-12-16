@@ -3557,6 +3557,8 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
         else:
             results = [run_one(batch[0])]
 
+        # Record the whole batch before a rejection invalidates parallel approvals.
+        rejected = []
         for step, passed, verdict, error in results:
             step["attempts"] += 1
             step["verdict"] = verdict
@@ -3569,16 +3571,17 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
             if verdict == "dispatch-error":
                 # A failed client gives the writer nothing to fix.
                 step["status"] = "blocked"
-                continue
+            else:
+                rejected.append(step)
+
+        for step in rejected:
             # Gate failure: bounce the responsible worker and everything downstream (bounded fix loop).
             origin = step["id"] if step["role"] == "worker" else (upstream_worker_id(steps, step["id"]) or step["id"])
             origin_step = by_id[origin]
+            downstream = downstream_ids(steps, origin)
             if origin_step["attempts"] >= args.max_attempts or step["attempts"] > args.max_attempts:
-                step["status"] = "failed" if step["id"] == origin else step["status"]
-                origin_step["status"] = "blocked"
-                for affected_id in downstream_ids(steps, origin) - {origin}:
-                    if by_id[affected_id]["status"] != "done" or affected_id == step["id"]:
-                        by_id[affected_id]["status"] = "blocked"
+                for affected_id in downstream:
+                    by_id[affected_id]["status"] = "blocked"
                 orch_ledger(root, task_id, "run-blocked", origin=origin, reason=f"max attempts ({args.max_attempts}) exhausted")
                 # Record the failure so it can inform future runs (the knowledge loop).
                 append_jsonl(
@@ -3594,9 +3597,9 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
                     },
                 )
             else:
-                for affected_id in downstream_ids(steps, origin):
+                for affected_id in downstream:
                     affected = by_id[affected_id]
-                    if affected["status"] in {"done", "failed", "running", "pending"}:
+                    if affected["status"] != "blocked":
                         affected["status"] = "pending"
                 orch_ledger(root, task_id, "fix-loop", origin=origin, triggered_by=step["id"])
         save_plan(root, task_id, plan)

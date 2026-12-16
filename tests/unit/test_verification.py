@@ -260,7 +260,26 @@ class VerificationTests(unittest.TestCase):
 
         self.peer = reject_once
         self.assertTrue(self.run_plan()["finished"])
-        self.assertEqual(self.calls.count("worker"), 2)
+        for role in ("worker", "qa", "reviewer", "security"):
+            self.assertEqual(self.calls.count(role), 2, role)
+
+    def test_resuming_after_security_rejection_requires_fresh_reviews(self):
+        self.plan()
+        original = self.peer
+
+        def reject_security(*args, **kwargs):
+            report = original(*args, **kwargs)
+            if report == "VERDICT: NO-BLOCKING-FINDINGS":
+                return "VERDICT: BLOCKING-FINDINGS"
+            return report
+
+        self.peer = reject_security
+        self.assertIn("implement", self.run_plan("--max-attempts", "1")["blocked"])
+        self.assertNotIn("synthesizer", self.calls)
+        self.peer = original
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        for role in ("worker", "qa", "reviewer", "security"):
+            self.assertEqual(self.calls.count(role), 2, role)
 
     def test_legacy_rehearsal_cannot_run_as_a_live_plan(self):
         self.plan()
