@@ -1892,7 +1892,7 @@ def install_user_adapters(root: Path, config: dict[str, Any], repo: Path | None,
     previous = load_json(receipt, {})
     saved = dict(data)
     for name, item in data.items():
-        if isinstance(item, dict) and item.get("status") == "failed" and name in previous:
+        if isinstance(item, dict) and item.get("status") in {"failed", "skipped"} and name in previous:
             saved[name] = previous[name]
     write_json(receipt, saved)
     return data

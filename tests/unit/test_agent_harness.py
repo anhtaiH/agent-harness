@@ -44,11 +44,12 @@ class AgentHarnessRegressionTests(unittest.TestCase):
         self.assertFalse(other.exists())
 
     def test_opencode_unknown_version_offers_both_manual_snippets(self):
-        path = self.root / "opencode.json"
+        directory = self.root / "opencode"
         for version in ("1.18.28", "unknown", "opencode v3.0.0"):
-            with patch.object(agent_harness, "run_text", return_value=subprocess.CompletedProcess([], 0, version)):
+            with patch.object(agent_harness, "opencode_config_dir", return_value=directory), \
+                 patch.object(agent_harness, "run_text", return_value=subprocess.CompletedProcess([], 0, version)):
                 self.assertEqual(agent_harness.install_opencode_adapters(self.root, {})["status"], "skipped")
-        self.assertFalse(path.exists())
+        self.assertFalse(directory.exists())
         result = agent_harness.write_adapter_snippets(self.root, {"mcp": {"name": "demo"}})
         self.assertIn("demo", json.loads(Path(result["opencode"]).read_text())["mcp"])
         self.assertIn("demo", json.loads(Path(result["opencode_v2"]).read_text())["mcp"]["servers"])
@@ -72,6 +73,25 @@ class AgentHarnessRegressionTests(unittest.TestCase):
                 agent_harness.write_json(self.root / "state/adapters/opencode.json", receipt)
                 agent_harness.restore_opencode_adapters(self.root)
                 self.assertEqual(json.loads(path.read_text()), original)
+
+    def test_skipped_client_keeps_instructions_restorable(self):
+        home = self.root / "home"
+        directory = home / ".config/opencode"
+        directory.mkdir(parents=True)
+        instructions = directory / "AGENTS.md"
+        instructions.write_text("My notes\n")
+        config = {"workspace": "test", "mcp": {"name": "demo"}}
+        agent_harness.write_json(agent_harness.config_path(self.root), config)
+        with patch.object(Path, "home", return_value=home), \
+             patch.object(agent_harness, "command_available", return_value=False), \
+             patch.object(agent_harness, "opencode_config_dir", return_value=directory), \
+             patch.object(agent_harness, "opencode_major", side_effect=[2, None]):
+            agent_harness.install_user_adapters(self.root, config, None)
+            self.assertIn("Agent Harness", instructions.read_text())
+            second = agent_harness.install_user_adapters(self.root, config, None)
+            self.assertEqual(second["opencode"]["status"], "skipped")
+            agent_harness.restore_user_adapters(self.root)
+        self.assertEqual(instructions.read_text(), "My notes\n")
 
     def test_opencode_refuses_ambiguous_config_and_restores_only_its_own_entry(self):
         path = self.root / "opencode.json"
