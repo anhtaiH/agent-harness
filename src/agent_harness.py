@@ -2445,6 +2445,11 @@ def parse_codeowners(repo: Path) -> list[dict[str, Any]]:
     return owners[:1000]
 
 
+def validate_repo_alias(alias: str) -> None:
+    if "\\" in alias or any(part in {"", ".", ".."} for part in alias.split("/")):
+        raise HarnessError("Use a relative repository alias without empty or traversal components.")
+
+
 def profile_generate(args: argparse.Namespace) -> int:
     root = runtime_root(args)
     repo = git_root(expand(args.repo))
@@ -2453,6 +2458,7 @@ def profile_generate(args: argparse.Namespace) -> int:
     workspace = args.workspace or config.get("workspace", root.name)
     config.setdefault("repos", {})
     alias = args.repo_alias or repo_alias_from_path(repo, args.workspace or "default")
+    validate_repo_alias(alias)
     existing = repo_entries(config)
     if alias in existing and existing[alias] != repo:
         raise HarnessError(f"Repository alias {alias!r} is already taken. Choose a different --repo-alias.")
@@ -2541,6 +2547,12 @@ def load_active_tasks(root: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def is_active_task(root: Path, task_id: str) -> bool:
+    # Older runtimes keyed entries by repository path.
+    return any(isinstance(entry, dict) and entry.get("task_id", key) == task_id
+               for key, entry in load_active_tasks(root).items())
+
+
 def set_active_task(root: Path, repo_path: Path, task_id: str, mode: str) -> None:
     # Keyed by task id (not repo path) so a second task in the same repo does not
     # silently evict the first and drop its evidence gate.
@@ -2593,8 +2605,7 @@ def write_status(root: Path, task_id: str | None = None) -> dict[str, Any]:
 
 
 def task_worktree(root: Path, alias: str, task_id: str) -> Path:
-    if not alias or Path(alias).name != alias or alias == ".." or "\\" in alias:
-        raise HarnessError("Use a single directory name as the repository alias.")
+    validate_repo_alias(alias)
     return root / "worktrees" / alias / task_id
 
 
@@ -2633,17 +2644,6 @@ def start_task(args: argparse.Namespace) -> int:
         manifest["verify_exit"] = getattr(args, "verify_exit", 0)
     elif getattr(args, "verify_exit", 0):
         raise HarnessError("--verify-exit requires --verify-cmd.")
-    try:
-        task_path.mkdir(parents=True)
-    except FileExistsError as exc:
-        raise HarnessError(f"Task {task_id} already exists. Resume it or choose a new ID.") from exc
-    if getattr(args, "worktree", False):
-        try:
-            add_worktree(repo, worktree_path, f"agent/{task_id}")
-        except Exception:
-            task_path.rmdir()  # Release only our empty reservation. No task was activated.
-            raise
-    write_json(task_path / "task.json", manifest)
     values = {
         "TASK_ID": task_id,
         "WORKSPACE": manifest["workspace"],
@@ -2656,10 +2656,22 @@ def start_task(args: argparse.Namespace) -> int:
         "RISK": args.risk,
         "MODE": args.mode,
     }
-    (task_path / "packet.md").write_text(render_template(root, "task-packet.md", values))
-    (task_path / "progress.md").write_text(render_template(root, "progress.md", values))
-    if args.risk in STRICT_RISK_LEVELS:
-        (task_path / "contract.md").write_text(render_template(root, "sprint-contract.md", values))
+    try:
+        task_path.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise HarnessError(f"Task {task_id} already exists. Resume it or choose a new ID.") from exc
+    try:
+        # Finish writing the packet before Git creates a branch or checkout.
+        (task_path / "packet.md").write_text(render_template(root, "task-packet.md", values))
+        (task_path / "progress.md").write_text(render_template(root, "progress.md", values))
+        if args.risk in STRICT_RISK_LEVELS:
+            (task_path / "contract.md").write_text(render_template(root, "sprint-contract.md", values))
+        write_json(task_path / "task.json", manifest)
+        if getattr(args, "worktree", False):
+            add_worktree(repo, worktree_path, f"agent/{task_id}")
+    except Exception:
+        shutil.rmtree(task_path)  # Only the new packet reserved above, never the checkout.
+        raise
     set_active_task(root, repo, task_id, args.mode)
     write_status(root, task_id)
     data = {"ok": True, "task_id": task_id, "task_dir": str(task_path), "packet": str(task_path / "packet.md"), "worktree": str(worktree_path)}
@@ -2670,7 +2682,7 @@ def start_task(args: argparse.Namespace) -> int:
 def latest_task_id(root: Path) -> str:
     pinned = os.environ.get("AGENT_HARNESS_TASK_ID")
     if pinned:
-        if pinned == "latest" or pinned not in load_active_tasks(root):
+        if pinned == "latest" or not is_active_task(root, pinned):
             raise HarnessError("The pinned task is inactive. Specify an explicit task ID.")
         return valid_task_id(pinned)
     status = load_json(root / "state" / "status" / "latest.json", {})
@@ -3057,7 +3069,7 @@ def session_checkout(root: Path, task_id: str) -> tuple[dict[str, Any], Path]:
         raise HarnessError("Use an explicit task ID, not latest.")
     task = load_json(task_dir(root, task_id) / "task.json", {})
     if (task.get("task_id") != task_id or task.get("status") not in {"started", "resumed"}
-            or task_id not in load_active_tasks(root)):
+            or not is_active_task(root, task_id)):
         raise HarnessError(f"Task {task_id} is missing or inactive.")
     require_git_checkout_env()
     alias, repo = resolve_repo(root, task.get("repo"))
@@ -3165,7 +3177,7 @@ def finish_checked(root: Path, args: argparse.Namespace) -> int:
         path = task_dir(root, task_id)
 
         def review_required() -> bool:
-            return any((path / item).exists() for item in ("reviews", "agent-runs", "orchestration/plan.json"))
+            return any((path / item).exists() for item in ("reviews", "pr-review", "agent-runs", "orchestration/plan.json"))
 
         if task.get("risk") != "green" or task.get("mode") != "run" or not task.get("verify_cmd") or review_required():
             raise HarnessError("Use the full evidence and review workflow. --check is for direct green tasks with a saved check.")

@@ -113,6 +113,37 @@ class SessionTests(unittest.TestCase):
         h.write_json(self.root / "policy/redaction-patterns.json", ["Fix answer"])
         self.reject("session", "demo", "--json")
 
+    def test_legacy_repo_key_still_resolves_the_pinned_task(self):
+        entry = h.load_active_tasks(self.root)["demo"]
+        h.write_json(h.active_tasks_path(self.root), {str(self.repo): entry})
+        with patch.dict(os.environ, {"AGENT_HARNESS_TASK_ID": "demo"}):
+            self.assertEqual(h.latest_task_id(self.root), "demo")
+            self.assertEqual(self.cli("session", "demo")["task_id"], "demo")
+
+    def test_failed_packet_write_can_be_retried_without_a_stranded_branch(self):
+        args = ("start", "app", "--task-id", "retry", "--worktree", "--prompt", "retry")
+        with patch.object(h, "write_json", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.cli(*args)
+        self.assertFalse((self.root / "tasks/retry").exists())
+        self.assertFalse((self.wt.parent / "retry").exists())
+        self.assertFalse(git(self.repo, "branch", "--list", "agent/retry"))
+        self.cli(*args)
+
+    def test_nested_alias_and_path_traversal(self):
+        profile = ("profile", "generate", "--runtime-root", str(self.root), "--repo", str(self.repo), "--repo-alias")
+        self.cli(*profile, "team/app")
+        self.cli("start", "team/app", "--task-id", "nested", "--worktree", "--prompt", "change")
+        self.assertEqual(self.cli("session", "nested")["worktree"], str(self.root / "worktrees/team/app/nested"))
+        for alias in ("/tmp", "team/../app", "team/./app", "team//app"):
+            self.reject(*profile, alias)
+
+    def test_pr_review_artifacts_require_full_finish(self):
+        (self.task / "pr-review").mkdir()
+        (self.task / "pr-review/public-comments-draft.md").write_text("Pending")
+        (self.wt / "answer").write_text("2\n")
+        self.reject("finish", "demo", "--check")
+        self.assertEqual(h.load_checks(self.root, "demo"), [])
+
     def test_preserves_manual_review_and_existing_evidence(self):
         path = self.task / "task.json"
         task = h.load_json(path, {})
