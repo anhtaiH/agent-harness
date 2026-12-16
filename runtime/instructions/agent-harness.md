@@ -11,14 +11,16 @@ Use this harness for non-trivial agentic engineering work in the configured work
 5. Curated local memory.
 6. Chat history.
 
-## Autonomous Orchestration
+## Choose the workflow
 
-For end-to-end work, save the required command with `verify_cmd` when starting the task. Use `orchestrate_plan` and `orchestrate_run`. For focused work use the manual flow below. An assigned role must never start another Harness task.
+Use one writer for bounded green work with a trusted check. A request to work autonomously does not require a team. Keep any requested reviews. If scope or risk grows, pause and reassess before editing further.
+
+Use `orchestrate_run` when several roles are needed. It creates a plan or resumes the saved one. Use `orchestrate_plan` to inspect a new plan before execution. An assigned role must never start another Harness task.
 
 ## Task Flow
 
 - Start or resume a task through MCP (`start_task` / `resume_task`) or the runtime CLI (`bin/harness`).
-- Use a task packet for non-trivial work; fill Scope and Verification before editing.
+- Fill Scope and Verification before editing. Save a trusted `verify_cmd` for code changes.
 - Use exactly one writer for implementation.
 - Use a harness-managed worktree for implementation unless the packet explicitly says otherwise.
 - Record progress checkpoints at meaningful boundaries (`record_progress`).

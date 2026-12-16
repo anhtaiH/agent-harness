@@ -9,7 +9,7 @@ Setup copies the software to `~/.agent-harness/<workspace>/`. Task records and m
 The install interface is a prompt. Paste this into whichever coding agent you trust with shell access:
 
 ```text
-Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.3.2/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
+Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.4.0/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
 ```
 
 The agent is the interface; deterministic scripts do the work. [INSTALL.md](INSTALL.md) walks the agent through preflight, `setup --yes --json`, verification, a smoke task, and the rollback command.
@@ -17,9 +17,9 @@ The agent is the interface; deterministic scripts do the work. [INSTALL.md](INST
 ### Install (human, direct)
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup            # interactive
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --yes      # unattended
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 setup --workspace my-product --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup            # interactive
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --yes      # unattended
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 setup --workspace my-product --yes
 ```
 
 Setup detects the current git repo and platform, creates a runtime under `~/.agent-harness/<workspace>/`, installs the credential-free engineering toolchain, copies a self-contained source bundle, creates shims, generates a repo profile, installs app adapters for the tools it finds, and runs `doctor`. Use `setup --dry-run --json` to inspect every package action, or `--toolchain none` to opt out.
@@ -45,9 +45,11 @@ Run the proof any time:
 agent-harness verify-gates
 ```
 
-## Autonomous orchestration
+## Choose the workflow
 
-Name a command that tests the requested change. The conductor can run independent reviews and resume interrupted work. Codex uses the settings in its default configuration directory unless you override them.
+**One writer** is enough to start a bounded green task with a clear check. Save the command with `--verify-cmd`, do the work, then use `agent-harness run-check latest` and record the evidence. Keep any requested review.
+
+**Use a team** when the work needs multiple roles. Keep independent reviews for higher risk changes. The conductor plans or resumes in one call. Codex uses your defaults unless you override them.
 
 ```bash
 agent-harness start --prompt "Fix the parser" --risk yellow --verify-cmd 'python3 -m unittest tests.test_parser'
@@ -107,7 +109,7 @@ agent-harness retro           # friction report: forced finishes, top gate denia
 agent-harness clean           # prune old finished tasks/backups under a retention policy (--dry-run first)
 agent-harness open            # dashboard
 agent-harness examples        # prompt ideas
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.3.2 upgrade # refresh from this immutable release
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.0 upgrade # refresh from this immutable release
 agent-harness uninstall       # removes runtime and restores adapters by default (--keep-adapters to opt out)
 agent-harness uninstall --remove-owned-tools # also remove only receipt-owned toolchain installs
 ```

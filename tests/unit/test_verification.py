@@ -158,6 +158,48 @@ class VerificationTests(unittest.TestCase):
         with patch.object(h, "dispatch_step", self.peer):
             return self.cli("orchestrate", "run", "demo", "--agent", "codex", "--json", *flags)
 
+    @unittest.skipIf(h.fcntl is None, "requires advisory locks")
+    def test_busy_conductor_preserves_the_owner_and_releases_on_error(self):
+        with self.assertRaisesRegex(h.HarnessError, "already running"):
+            with h.acquire_run_lock(self.root, "demo"):
+                self.run_plan()
+        lock = self.task / "orchestration/run.lock"
+        self.assertTrue(lock.read_text().startswith(f"{os.getpid()} "))
+        with h.acquire_run_lock(self.root, "demo"):
+            self.assertEqual(len(lock.read_text().splitlines()), 1)
+
+    def test_failed_planner_stops_before_dispatch_but_bad_json_can_fall_back(self):
+        (self.task / "packet.md").write_text("Check the answer")
+        result = subprocess.CompletedProcess([], 1, "", "unavailable")
+        with patch.object(h, "run_text", return_value=result):
+            with self.assertRaisesRegex(h.HarnessError, "planner.*exit"):
+                self.run_plan()
+        self.assertFalse(self.calls)
+        self.assertFalse((self.task / "orchestration/plan.json").exists())
+        result = subprocess.CompletedProcess([], 0, "invalid plan", "")
+        with patch.object(h, "run_text", return_value=result):
+            data = self.cli("orchestrate", "plan", "demo", "--agent", "codex", "--json")
+        self.assertIn("fallback", data["planner"])
+        self.assertIn("security", {s["role"] for s in data["steps"]})
+
+    def test_offline_qa_pauses_without_repeating_the_writer(self):
+        self.plan()
+        original = self.peer
+
+        def offline(root, task_id, plan, step, *args):
+            if step["role"] == "qa":
+                raise h.HarnessError("client unavailable")
+            return original(root, task_id, plan, step, *args)
+
+        self.peer = offline
+        result = self.run_plan()
+        self.assertEqual(result["blocked"], ["verify"])
+        self.assertFalse(result["finished"])
+        self.assertEqual(self.calls, ["researcher", "worker"])
+        self.peer = original
+        self.assertTrue(self.run_plan("--retry-blocked")["finished"])
+        self.assertEqual(self.calls.count("worker"), 1)
+
     def test_qa_alone_is_not_a_command(self):
         self.manifest.pop("verify_cmd")
         self.save()

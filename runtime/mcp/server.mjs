@@ -367,13 +367,13 @@ server.addTool({
 });
 server.addTool({
   name: "orchestrate_plan",
-  description: "Decompose a harness task into a role-based step plan (planner agent with deterministic fallback). Steps: researcher/worker/qa/reviewer/security/synthesizer.",
+  description: "Create a team plan for inspection. Use dry_run for a preview. To resume an existing plan, use orchestrate_run.",
   parameters: z.object({ task_id: taskId.optional(), agent: agentName.optional(), max_steps: z.number().int().min(3).max(24).optional(), dry_run: z.boolean().optional(), ...codexRouteParameters }),
   execute: async (args) => runHarness(["orchestrate", "plan", args.task_id || "latest", ...(args.agent ? ["--agent", args.agent] : []), ...(args.max_steps ? ["--max-steps", String(args.max_steps)] : []), ...codexRouteArgs(args), ...(args.dry_run ? ["--dry-run"] : []), "--json"], { json: true, timeoutMs: 900000 }),
 });
 server.addTool({
   name: "orchestrate_run",
-  description: "Run the orchestration plan autonomously: gated role steps (QA must PASS, reviewer must APPROVE, security must clear), bounded fix loops, then evidence and finish. Long-running.",
+  description: "Plan or resume a team run with QA, independent reviews and evidence. For bounded green work, one writer can use run_check directly.",
   parameters: z.object({ task_id: taskId.optional(), agent: agentName.optional(), max_iterations: z.number().int().min(1).max(100).optional(), max_attempts: z.number().int().min(1).max(5).optional(), step_timeout: z.number().int().min(30).max(3600).optional(), retry_blocked: z.boolean().optional(), no_finish: z.boolean().optional(), dry_run: z.boolean().optional(), ...codexRouteParameters }),
   execute: async (args) => {
     const maxIterations = args.max_iterations || 20;

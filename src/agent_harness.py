@@ -41,7 +41,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SOURCE = SOURCE_ROOT / "runtime"
 DEFAULT_WORKSPACE = os.environ.get("AGENT_HARNESS_WORKSPACE", "default")
 DEFAULT_RUNTIME_ROOT = Path.home() / ".agent-harness" / DEFAULT_WORKSPACE
-PACKAGE_VERSION = "0.3.2"
+PACKAGE_VERSION = "0.4.0"
 RELEASE_REF = f"v{PACKAGE_VERSION}"
 PLAYWRIGHT_PACKAGE = "@playwright/mcp@0.0.79"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,95}$")
@@ -1094,9 +1094,7 @@ def instruction_body(root: Path, workspace: str, *, codex: bool = False) -> str:
             "        - Say `Harness auto-selected: <reason>` once before the first automatic call. "
             "If Harness is unavailable, continue safely when possible and report the fallback.\n"
             "        - For an unregistered repository, call `profile_generate` once or use "
-            f"`\"{root / 'bin' / 'harness'}\" profile generate --repo <root> --json`. Use the returned repo_alias.\n"
-            "        - For end-to-end work, use `orchestrate_plan` then `orchestrate_run`. Otherwise use one writer "
-            "and record progress. Use independent reviews for yellow or red risk. Use the CLI for tools missing from MCP."
+            f"`\"{root / 'bin' / 'harness'}\" profile generate --repo <root> --json`. Use the returned repo_alias."
         )
     return textwrap.dedent(
         f"""
@@ -1104,7 +1102,9 @@ def instruction_body(root: Path, workspace: str, *, codex: bool = False) -> str:
 
         - {selection}
         - Prefer harness MCP tools when visible. Otherwise use the runtime CLI: `{root / 'bin' / 'harness'}` (or the `agent-harness`/`ah` shim).
-        - Start or resume a task packet before implementation, keep code changes in a harness worktree when practical, and finish with evidence (`write_evidence` -> `evidence_doctor` -> `finish_task`).
+        - Start or resume a task packet before implementation. Save a trusted `verify_cmd` for code changes. Use one writer in a Harness worktree and record progress.
+        - For bounded green work with a clear check, do the work directly. Use `orchestrate_run` for a team. It plans or resumes. Keep independent reviews for yellow, red, high and critical risk and whenever requested.
+        - For direct work, run the saved check on the final files with `run_check`, then use `write_evidence` -> `evidence_doctor` -> `finish_task`.
         - Policy gates run locally: secret-file access, remote-code piping, prod-affecting actions, and un-intended connector writes are blocked; destructive commands ask first outside yolo mode.
         - For PR reviews, use the draft-only PR review flow; do not post comments unless the user explicitly asks and a matching write intent exists.
         - Full instructions: `{root / 'instructions' / 'agent-harness.md'}`. Runtime: `{root}`
@@ -3384,6 +3384,8 @@ def orchestrate_plan(args: argparse.Namespace) -> int:
         result = run_text(command, cwd=task_execution_cwd(manifest), timeout=args.step_timeout)
         metadata.update({"returncode": result.returncode, "ok": result.returncode == 0, "finished_at": utc_now()})
         write_json(step_dir / "metadata.json", metadata)
+        if result.returncode:
+            raise HarnessError(f"{agent} planner failed with exit {result.returncode}. Check the client and model before retrying.")
         output = (step_dir / "final.md").read_text(errors="replace") if (step_dir / "final.md").exists() else result.stdout
         (step_dir / "final.md").write_text(output if output.endswith("\n") else output + "\n")
         try:
@@ -3413,25 +3415,23 @@ def quiet_call(func: Callable[[argparse.Namespace], int], ns: argparse.Namespace
         return func(ns)
 
 
+@contextlib.contextmanager
 def acquire_run_lock(root: Path, task_id: str):
-    """Exclusive advisory lock so two conductors never drive one task at once.
-
-    Returns the held file object (kept alive for the run; the OS releases it on
-    process exit). Raises HarnessError if another conductor holds it.
-    """
+    """Hold the task lock only while the conductor is running."""
     if fcntl is None:
-        return None
+        yield
+        return
     lock_path = orchestration_dir(root, task_id)
     lock_path.mkdir(parents=True, exist_ok=True)
-    handle = (lock_path / "run.lock").open("w")
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        raise HarnessError(f"Another conductor is already running task {task_id} (orchestration/run.lock held). Wait for it or check `harness orchestrate status {task_id}`.")
-    handle.write(f"{os.getpid()} {utc_now()}\n")
-    handle.flush()
-    return handle
+    with (lock_path / "run.lock").open("a+") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HarnessError(f"Another conductor is already running task {task_id}. Check `harness orchestrate status {task_id}`.") from None
+        handle.truncate(0)
+        handle.write(f"{os.getpid()} {utc_now()}\n")
+        handle.flush()
+        yield
 
 
 def orchestrate_run(args: argparse.Namespace) -> int:
@@ -3442,23 +3442,14 @@ def orchestrate_run(args: argparse.Namespace) -> int:
         raise HarnessError(f"Task not found: {task_id}")
     if args.dry_run:
         return orchestrate_plan(args)
-    _run_lock = acquire_run_lock(root, task_id)  # noqa: F841 (held for the run's lifetime)
+    with acquire_run_lock(root, task_id):
+        return run_saved_plan(args, root, task_id, manifest)
+
+
+def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest: dict[str, Any]) -> int:
     if not (orchestration_dir(root, task_id) / "plan.json").exists():
-        quiet_call(
-            orchestrate_plan,
-            argparse.Namespace(
-                runtime_root=str(root),
-                task_id=task_id,
-                agent=args.agent,
-                dry_run=args.dry_run,
-                max_steps=args.max_steps,
-                step_timeout=args.step_timeout,
-                codex_model=getattr(args, "codex_model", None),
-                codex_effort=getattr(args, "codex_effort", None),
-                codex_fast=bool(getattr(args, "codex_fast", False)),
-                json=False,
-            ),
-        )
+        args.task_id = task_id  # Keep "latest" pinned to the task we locked.
+        quiet_call(orchestrate_plan, args)
     plan = load_plan(root, task_id)
     steps = plan["steps"]
     config = load_config(root)
@@ -3540,7 +3531,8 @@ def orchestrate_run(args: argparse.Namespace) -> int:
             retry_context = []
             if step["attempts"] > 0:
                 for other in steps:
-                    if other["role"] in {"reviewer", "security", "qa"} and other.get("verdict") and not str(other.get("verdict", "")).startswith(("VERDICT: APPROVE", "VERDICT: NO-BLOCKING", "QA: PASS")):
+                    prior = other.get("verdict")
+                    if other["role"] in {"reviewer", "security", "qa"} and prior and prior != "dispatch-error" and not step_gate(other, prior)[0]:
                         retry_context.append(f"{other['id']}: {orchestration_dir(root, task_id) / 'steps' / other['id'] / 'final.md'}")
             try:
                 output = dispatch_step(
@@ -3574,6 +3566,10 @@ def orchestrate_run(args: argparse.Namespace) -> int:
                 orch_ledger(root, task_id, "step-done", step=step["id"], verdict=verdict)
                 continue
             orch_ledger(root, task_id, "step-failed", step=step["id"], verdict=verdict, error=error)
+            if verdict == "dispatch-error":
+                # A failed client gives the writer nothing to fix.
+                step["status"] = "blocked"
+                continue
             # Gate failure: bounce the responsible worker and everything downstream (bounded fix loop).
             origin = step["id"] if step["role"] == "worker" else (upstream_worker_id(steps, step["id"]) or step["id"])
             origin_step = by_id[origin]
@@ -3650,7 +3646,7 @@ def orchestrate_run(args: argparse.Namespace) -> int:
     orch_ledger(root, task_id, "run-complete", done=done, blocked=blocked, iterations=iterations, evidence_ok=evidence_ok, finished=finished, dry_run=bool(args.dry_run))
     ledger_path = str(orchestration_dir(root, task_id) / "ledger.jsonl")
     if blocked:
-        blocked_paths = [str(orchestration_dir(root, task_id) / "steps" / step_id / "final.md") for step_id in blocked if (orchestration_dir(root, task_id) / "steps" / step_id).exists()]
+        blocked_paths = [str(p) for step_id in blocked if (p := orchestration_dir(root, task_id) / "steps" / step_id / "final.md").is_file()]
         detail = f"review {', '.join(blocked_paths)} and " if blocked_paths else "review "
         next_action = f"blocked: {detail}the ledger ({ledger_path}), fix the cause, then `harness orchestrate run {task_id} --retry-blocked` to retry the blocked steps"
     elif evidence_ok and args.no_finish:

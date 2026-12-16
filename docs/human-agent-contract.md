@@ -16,7 +16,7 @@ Agent Harness is designed for autonomous work with explicit ownership boundaries
 - Gathering compact context from code, tests, project docs, and available connectors.
 - Keeping implementation in a harness-managed worktree when the task changes code.
 - Running the checks that match the risk.
-- Calling independent review lanes for non-trivial work.
+- Keeping requested reviews and running independent correctness and security reviews for yellow, red, high and critical work.
 - Writing evidence before declaring completion.
 - Recording reusable lessons as memory candidates with sources.
 
