@@ -116,9 +116,12 @@ class SessionTests(unittest.TestCase):
     def test_legacy_repo_key_still_resolves_the_pinned_task(self):
         entry = h.load_active_tasks(self.root)["demo"]
         h.write_json(h.active_tasks_path(self.root), {str(self.repo): entry})
+        self.cli("start", "app", "--task-id", "other", "--prompt", "new")
         with patch.dict(os.environ, {"AGENT_HARNESS_TASK_ID": "demo"}):
             self.assertEqual(h.latest_task_id(self.root), "demo")
             self.assertEqual(self.cli("session", "demo")["task_id"], "demo")
+            self.cli("resume", "demo")
+            self.assertEqual(set(h.load_active_tasks(self.root)), {"demo", "other"})
 
     def test_failed_packet_write_can_be_retried_without_a_stranded_branch(self):
         args = ("start", "app", "--task-id", "retry", "--worktree", "--prompt", "retry")
@@ -136,6 +139,12 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.cli("session", "nested")["worktree"], str(self.root / "worktrees/team/app/nested"))
         for alias in ("/tmp", "team/../app", "team/./app", "team//app"):
             self.reject(*profile, alias)
+
+    def test_alias_cannot_cross_a_checkout_or_symlink(self):
+        (self.root / "worktrees/team").symlink_to(self.repo, target_is_directory=True)
+        for alias in ("app/demo", "team/app"):
+            with self.assertRaises(h.HarnessError):
+                h.task_worktree(self.root, alias, "change")
 
     def test_pr_review_artifacts_require_full_finish(self):
         (self.task / "pr-review").mkdir()

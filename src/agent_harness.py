@@ -2557,7 +2557,9 @@ def set_active_task(root: Path, repo_path: Path, task_id: str, mode: str) -> Non
     # Keyed by task id (not repo path) so a second task in the same repo does not
     # silently evict the first and drop its evidence gate.
     data = load_active_tasks(root)
-    data.pop(str(repo_path), None)  # migrate any legacy repo-keyed entry for this task
+    legacy = data.get(str(repo_path))
+    if isinstance(legacy, dict) and legacy.get("task_id") == task_id:
+        del data[str(repo_path)]
     data[task_id] = {"task_id": task_id, "repo_path": str(repo_path), "mode": mode, "updated_at": utc_now()}
     write_json(active_tasks_path(root), data)
 
@@ -2606,7 +2608,12 @@ def write_status(root: Path, task_id: str | None = None) -> dict[str, Any]:
 
 def task_worktree(root: Path, alias: str, task_id: str) -> Path:
     validate_repo_alias(alias)
-    return root / "worktrees" / alias / task_id
+    parent = root / "worktrees"
+    for component in alias.split("/"):
+        parent /= component
+        if parent.is_symlink() or (parent / ".git").exists():
+            raise HarnessError("A repository alias cannot cross a symlink or another checkout.")
+    return parent / task_id
 
 
 def start_task(args: argparse.Namespace) -> int:
