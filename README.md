@@ -1,6 +1,6 @@
 # Agent Harness
 
-Agent Harness gives coding agents a shared local record of a task, its changes, reviews and verification. It works with Codex, Claude Code, Cursor, opencode and pi. Each client keeps its own permissions.
+Agent Harness keeps a local record of a task, its checkout, reviews and verification. [Pi](https://pi.dev/) is the reference client. [Herdr](https://herdr.dev/) manages terminal sessions. Both are optional. Codex, Claude Code, Cursor, OpenCode and other clients can use the same CLI.
 
 Setup copies the software to `~/.agent-harness/<workspace>/`. Task records and memory stay there. The installer connects your coding clients without adding tracked configuration to the project.
 
@@ -9,7 +9,7 @@ Setup copies the software to `~/.agent-harness/<workspace>/`. Task records and m
 The install interface is a prompt. Paste this into whichever coding agent you trust with shell access:
 
 ```text
-Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.4.1/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
+Read https://raw.githubusercontent.com/anhtaiH/agent-harness/v0.5.0/INSTALL.md and follow it exactly to install the Agent Harness for the repo we are in. Use the deterministic setup script it names, then run doctor --json and verify-gates --json, and report both results plus which app adapters were installed or skipped. Do not claim success unless doctor and verify-gates both return ok:true. Finish by telling me the rollback command.
 ```
 
 The agent is the interface; deterministic scripts do the work. [INSTALL.md](INSTALL.md) walks the agent through preflight, `setup --yes --json`, verification, a smoke task, and the rollback command.
@@ -17,14 +17,28 @@ The agent is the interface; deterministic scripts do the work. [INSTALL.md](INST
 ### Install (human, direct)
 
 ```bash
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup            # interactive
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --yes      # unattended
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 setup --workspace my-product --yes
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.5.0 setup            # interactive
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.5.0 setup --yes      # unattended
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.5.0 setup --workspace my-product --yes
 ```
 
 Setup detects the current git repo and platform, creates a runtime under `~/.agent-harness/<workspace>/`, installs the credential-free engineering toolchain, copies a self-contained source bundle, creates shims, generates a repo profile, installs app adapters for the tools it finds, and runs `doctor`. Use `setup --dry-run --json` to inspect every package action, or `--toolchain none` to opt out.
 
 The full profile includes Git, ripgrep, ugrep, fd, ast-grep, jq, yq, GitHub CLI, uv, rtk, pinned Semble, Serena, and Headroom. Context7 uses its unauthenticated endpoint. Playwright is documented but stays lazy until browser work needs it. Package-manager installs are preferred; the small fallback set uses pinned packages or checksum-verified release archives.
+
+## Run a task in Herdr
+
+From a Herdr pane in a registered Git project, choose a small reversible change and a trusted project check. Replace the example test with your own.
+
+```bash
+ah start --task-id parse-date --worktree --risk green \
+  --prompt "Fix date parsing" --verify-cmd 'python3 -B -m unittest tests.test_dates'
+ah session parse-date --herdr
+```
+
+Focus the pane with the command printed by Harness. In Pi, use `/harness` to inspect the task, ask for the edit and use `/harness finish` to run the saved check on the final files. A failed check leaves the task open. Review the diff before integrating the branch.
+
+Use `ah session parse-date --pi` for Pi in the current terminal or `ah session parse-date --json` for another client. [Switch clients, projects and machines](docs/getting-started.md#switch-clients-projects-and-machines).
 
 ## What actually gets enforced
 
@@ -111,7 +125,7 @@ agent-harness retro           # friction report: forced finishes, top gate denia
 agent-harness clean           # prune old finished tasks/backups under a retention policy (--dry-run first)
 agent-harness open            # dashboard
 agent-harness examples        # prompt ideas
-env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.4.1 upgrade # refresh from this immutable release
+env npm_config_ignore_scripts=true npx --yes github:anhtaiH/agent-harness#v0.5.0 upgrade # refresh from this immutable release
 agent-harness uninstall       # removes runtime and restores adapters by default (--keep-adapters to opt out)
 agent-harness uninstall --remove-owned-tools # also remove only receipt-owned toolchain installs
 ```

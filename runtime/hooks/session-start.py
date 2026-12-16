@@ -33,13 +33,23 @@ def active_task(cwd: str) -> dict | None:
     best_path = ""
     best = None
     cwd = os.path.realpath(cwd)
+    pinned = os.environ.get("AGENT_HARNESS_TASK_ID")
     for key, entry in active.items():
         if not isinstance(entry, dict) or not (entry.get("task_id") or key):
             continue
-        repo_path = os.path.realpath(str(entry.get("repo_path") or key))
-        if (cwd == repo_path or cwd.startswith(repo_path.rstrip("/") + "/")) and len(repo_path) >= len(best_path):
-            best_path = repo_path
-            best = {"task_id": entry.get("task_id") or key, "mode": entry.get("mode", "run")}
+        task_id = entry.get("task_id") or key
+        if pinned and pinned != task_id:
+            continue
+        try:
+            manifest = json.loads((ROOT / "tasks" / task_id / "task.json").read_text())
+        except (OSError, ValueError):
+            manifest = {}
+        tree = manifest.get("worktree")
+        paths = (tree,) if pinned and tree and Path(tree).is_dir() else (entry.get("repo_path") or key, tree)
+        for base in paths:
+            if base and Path(cwd).is_relative_to(Path(base).resolve()) and len(base) >= len(best_path):
+                best_path = base
+                best = {"task_id": task_id, "mode": entry.get("mode", "run")}
     return best
 
 
@@ -49,8 +59,10 @@ def main() -> int:
     if entry:
         lines.append(
             f"Active harness task for this repo: {entry['task_id']} (mode: {entry.get('mode', 'run')}). "
-            "Resume it via the resume_task MCP tool or `harness resume` before starting new work."
+            f"Continue this task. Use `ah resume {entry['task_id']}` to reopen its packet."
         )
+    elif os.environ.get("AGENT_HARNESS_TASK_ID"):
+        lines.append("The pinned task is inactive or does not match this checkout. Check the task ID before editing.")
     else:
         lines.append("For non-trivial work: start a harness task packet first (start_task MCP tool or `harness start`).")
     lines.append("Finish through evidence: write_evidence -> evidence_doctor -> finish_task. Draft-only PR reviews; external writes need a write intent.")

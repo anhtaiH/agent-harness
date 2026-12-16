@@ -41,7 +41,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SOURCE = SOURCE_ROOT / "runtime"
 DEFAULT_WORKSPACE = os.environ.get("AGENT_HARNESS_WORKSPACE", "default")
 DEFAULT_RUNTIME_ROOT = Path.home() / ".agent-harness" / DEFAULT_WORKSPACE
-PACKAGE_VERSION = "0.4.1"
+PACKAGE_VERSION = "0.5.0"
 RELEASE_REF = f"v{PACKAGE_VERSION}"
 PLAYWRIGHT_PACKAGE = "@playwright/mcp@0.0.79"
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,95}$")
@@ -233,7 +233,7 @@ def package_version() -> str:
 
 
 def valid_task_id(value: str) -> str:
-    if not TASK_ID_RE.match(value):
+    if not TASK_ID_RE.fullmatch(value):
         raise HarnessError(f"Invalid task id: {value}")
     return value
 
@@ -2445,6 +2445,11 @@ def parse_codeowners(repo: Path) -> list[dict[str, Any]]:
     return owners[:1000]
 
 
+def validate_repo_alias(alias: str) -> None:
+    if "\\" in alias or any(part in {"", ".", ".."} for part in alias.split("/")):
+        raise HarnessError("Use a relative repository alias without empty or traversal components.")
+
+
 def profile_generate(args: argparse.Namespace) -> int:
     root = runtime_root(args)
     repo = git_root(expand(args.repo))
@@ -2453,6 +2458,7 @@ def profile_generate(args: argparse.Namespace) -> int:
     workspace = args.workspace or config.get("workspace", root.name)
     config.setdefault("repos", {})
     alias = args.repo_alias or repo_alias_from_path(repo, args.workspace or "default")
+    validate_repo_alias(alias)
     existing = repo_entries(config)
     if alias in existing and existing[alias] != repo:
         raise HarnessError(f"Repository alias {alias!r} is already taken. Choose a different --repo-alias.")
@@ -2541,11 +2547,19 @@ def load_active_tasks(root: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def is_active_task(root: Path, task_id: str) -> bool:
+    # Older runtimes keyed entries by repository path.
+    return any(isinstance(entry, dict) and entry.get("task_id", key) == task_id
+               for key, entry in load_active_tasks(root).items())
+
+
 def set_active_task(root: Path, repo_path: Path, task_id: str, mode: str) -> None:
     # Keyed by task id (not repo path) so a second task in the same repo does not
     # silently evict the first and drop its evidence gate.
     data = load_active_tasks(root)
-    data.pop(str(repo_path), None)  # migrate any legacy repo-keyed entry for this task
+    legacy = data.get(str(repo_path))
+    if isinstance(legacy, dict) and legacy.get("task_id") == task_id:
+        del data[str(repo_path)]
     data[task_id] = {"task_id": task_id, "repo_path": str(repo_path), "mode": mode, "updated_at": utc_now()}
     write_json(active_tasks_path(root), data)
 
@@ -2592,6 +2606,16 @@ def write_status(root: Path, task_id: str | None = None) -> dict[str, Any]:
     return data
 
 
+def task_worktree(root: Path, alias: str, task_id: str) -> Path:
+    validate_repo_alias(alias)
+    parent = root / "worktrees"
+    for component in alias.split("/"):
+        parent /= component
+        if parent.is_symlink() or (parent / ".git").exists():
+            raise HarnessError("A repository alias cannot cross a symlink or another checkout.")
+    return parent / task_id
+
+
 def start_task(args: argparse.Namespace) -> int:
     root = runtime_root(args)
     ensure_runtime_dirs(root)
@@ -2602,7 +2626,9 @@ def start_task(args: argparse.Namespace) -> int:
     if args.risk == "auto":
         args.risk = "green" if args.mode == "plan" or args.kind in {"review", "pr-review", "research"} else "yellow"
     task_id = valid_task_id(args.task_id) if args.task_id else default_task_id(description, "task")
-    worktree_path = root / "worktrees" / repo_name / task_id
+    if task_id == "latest":
+        raise HarnessError("The task ID 'latest' is reserved.")
+    worktree_path = task_worktree(root, repo_name, task_id)
     task_path = task_dir(root, task_id)
     manifest = {
         "task_id": task_id,
@@ -2625,11 +2651,6 @@ def start_task(args: argparse.Namespace) -> int:
         manifest["verify_exit"] = getattr(args, "verify_exit", 0)
     elif getattr(args, "verify_exit", 0):
         raise HarnessError("--verify-exit requires --verify-cmd.")
-    try:
-        task_path.mkdir(parents=True)
-    except FileExistsError as exc:
-        raise HarnessError(f"Task {task_id} already exists. Resume it or choose a new ID.") from exc
-    write_json(task_path / "task.json", manifest)
     values = {
         "TASK_ID": task_id,
         "WORKSPACE": manifest["workspace"],
@@ -2642,10 +2663,22 @@ def start_task(args: argparse.Namespace) -> int:
         "RISK": args.risk,
         "MODE": args.mode,
     }
-    (task_path / "packet.md").write_text(render_template(root, "task-packet.md", values))
-    (task_path / "progress.md").write_text(render_template(root, "progress.md", values))
-    if args.risk in STRICT_RISK_LEVELS:
-        (task_path / "contract.md").write_text(render_template(root, "sprint-contract.md", values))
+    try:
+        task_path.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise HarnessError(f"Task {task_id} already exists. Resume it or choose a new ID.") from exc
+    try:
+        # Finish writing the packet before Git creates a branch or checkout.
+        (task_path / "packet.md").write_text(render_template(root, "task-packet.md", values))
+        (task_path / "progress.md").write_text(render_template(root, "progress.md", values))
+        if args.risk in STRICT_RISK_LEVELS:
+            (task_path / "contract.md").write_text(render_template(root, "sprint-contract.md", values))
+        write_json(task_path / "task.json", manifest)
+        if getattr(args, "worktree", False):
+            add_worktree(repo, worktree_path, f"agent/{task_id}")
+    except Exception:
+        shutil.rmtree(task_path)  # Only the new packet reserved above, never the checkout.
+        raise
     set_active_task(root, repo, task_id, args.mode)
     write_status(root, task_id)
     data = {"ok": True, "task_id": task_id, "task_dir": str(task_path), "packet": str(task_path / "packet.md"), "worktree": str(worktree_path)}
@@ -2654,6 +2687,11 @@ def start_task(args: argparse.Namespace) -> int:
 
 
 def latest_task_id(root: Path) -> str:
+    pinned = os.environ.get("AGENT_HARNESS_TASK_ID")
+    if pinned:
+        if pinned == "latest" or not is_active_task(root, pinned):
+            raise HarnessError("The pinned task is inactive. Specify an explicit task ID.")
+        return valid_task_id(pinned)
     status = load_json(root / "state" / "status" / "latest.json", {})
     if status.get("latest_task_id"):
         return valid_task_id(status["latest_task_id"])
@@ -2766,9 +2804,9 @@ def checkout_digest(cwd: Path, root: Path) -> str:
     return digest.hexdigest()
 
 
-def execute_check(root: Path, task_id: str, manifest: dict[str, Any], command: list[str], timeout: int) -> dict[str, Any]:
+def execute_check(root: Path, task_id: str, manifest: dict[str, Any], command: list[str], timeout: int, *, cwd: Path | None = None) -> dict[str, Any]:
     """Only this path can write a successful command record."""
-    cwd = task_execution_cwd(manifest)
+    cwd = cwd or task_execution_cwd(manifest)
     required = manifest.get("verify_cmd")
     if not command:
         if not required:
@@ -2781,7 +2819,7 @@ def execute_check(root: Path, task_id: str, manifest: dict[str, Any], command: l
     expected = manifest.get("verify_exit", 0) if required == name else 0
     record = {"command": name, "cwd": str(cwd), "expected_exit": expected, "passed": False, "returncode": None}
     env = os.environ.copy()
-    for key in ("AGENT_HARNESS_ROOT", "AGENT_HARNESS_SOURCE"):
+    for key in ("AGENT_HARNESS_ROOT", "AGENT_HARNESS_SOURCE", "AGENT_HARNESS_TASK_ID", "AGENT_HARNESS_MODE"):
         env.pop(key, None)
     try:
         record["checkout"] = checkout_digest(cwd, root)
@@ -2960,6 +2998,8 @@ def evidence_doctor(args: argparse.Namespace) -> int:
 
 def finish_task(args: argparse.Namespace) -> int:
     root = runtime_root(args)
+    if getattr(args, "check", False):
+        return finish_checked(root, args)
     task_id = latest_task_id(root) if args.task_id == "latest" else valid_task_id(args.task_id)
     path = task_dir(root, task_id)
     failures = collect_evidence_failures(root, task_id)
@@ -3000,22 +3040,173 @@ def finish_task(args: argparse.Namespace) -> int:
     return 0
 
 
+def require_git_checkout_env() -> None:
+    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")):
+        raise HarnessError("Unset Git checkout overrides before opening a task.")
+
+
+def add_worktree(repo: Path, target: Path, branch: str) -> None:
+    require_git_checkout_env()
+    if target.exists() or target.is_symlink():
+        raise HarnessError(f"Checkout already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    result = run_text(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(target)], timeout=120)
+    if result.returncode != 0:
+        raise HarnessError(result.stderr.strip() or result.stdout.strip())
+
+
 def make_worktree(args: argparse.Namespace) -> int:
     root = runtime_root(args)
     repo_name, repo = resolve_repo(root, args.repo)
     task_id = valid_task_id(args.task_id)
-    target = root / "worktrees" / repo_name / task_id
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = task_worktree(root, repo_name, task_id)
     if target.exists():
         data = {"ok": True, "exists": True, "worktree": str(target)}
     else:
         branch = args.branch or f"agent/{task_id}"
-        result = run_text(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(target)], timeout=120)
-        if result.returncode != 0:
-            raise HarnessError(result.stderr.strip() or result.stdout.strip())
+        add_worktree(repo, target, branch)
         data = {"ok": True, "exists": False, "worktree": str(target), "branch": branch}
     print_json(data) if args.json else print(data["worktree"])
     return 0
+
+
+def session_checkout(root: Path, task_id: str) -> tuple[dict[str, Any], Path]:
+    """Require the pinned, active task and its actual linked checkout. Never fall back to main."""
+    if task_id == "latest" or not TASK_ID_RE.fullmatch(task_id):
+        raise HarnessError("Use an explicit task ID, not latest.")
+    task = load_json(task_dir(root, task_id) / "task.json", {})
+    if (task.get("task_id") != task_id or task.get("status") not in {"started", "resumed"}
+            or not is_active_task(root, task_id)):
+        raise HarnessError(f"Task {task_id} is missing or inactive.")
+    require_git_checkout_env()
+    alias, repo = resolve_repo(root, task.get("repo"))
+    target = task_worktree(root, alias, task_id)
+    cwd = target.resolve()
+    if (alias != task.get("repo") or str(repo) != task.get("repo_path") or not repo.is_dir() or cwd == repo
+            or not cwd.is_dir() or str(target) != task.get("worktree") or target.is_symlink()):
+        raise HarnessError(f"Missing or mismatched checkout. Check 'ah worktree create {alias} {task_id}'.")
+    origin = run_text(["git", "rev-parse", "--git-common-dir"], cwd=repo)
+    actual = run_text(["git", "rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir",
+                       "--symbolic-full-name", "HEAD"], cwd=cwd)
+    fields = actual.stdout.splitlines()
+    if (origin.returncode or actual.returncode or len(fields) != 4 or Path(fields[0]).resolve() != cwd
+            or (cwd / fields[1]).resolve() != (repo / origin.stdout.rstrip("\n")).resolve()
+            or fields[3] != f"refs/heads/agent/{task_id}"):
+        raise HarnessError(f"Expected the registered repository's agent/{task_id} worktree.")
+    # A copied .git file can still point to a valid branch after 'git worktree move'.
+    git_dir = Path(fields[2])
+    backlink = git_dir / "gitdir"
+    if not backlink.is_file() or (git_dir / backlink.read_text().rstrip("\n")).resolve() != cwd / ".git":
+        raise HarnessError("Git's worktree registration does not point back to this checkout.")
+    return task, cwd
+
+
+def herdr(*argv: str) -> dict[str, Any]:
+    try:
+        result = run_text(["herdr", *argv], timeout=45)
+        if result.returncode == 0:
+            data = json.loads(result.stdout)["result"]
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        pass
+    raise HarnessError(f"Herdr {' '.join(argv[:2])} failed. Check the local Herdr session before retrying.")
+
+
+def task_session(args: argparse.Namespace) -> int:
+    root, task_id = runtime_root(args), args.task_id
+    task, cwd = session_checkout(root, task_id)
+    data = {k: task.get(k) for k in ("task_id", "repo", "description", "risk", "mode", "verify_cmd", "verify_exit")}
+    assert_no_sensitive_text(root, json.dumps(data, ensure_ascii=False), "session handoff")
+    data.update(ok=True, worktree=str(cwd), branch=f"agent/{task_id}", head=run_text(["git", "rev-parse", "HEAD"], cwd=cwd, check=True).stdout.strip())
+    checks = load_checks(root, task_id)
+    if checks:
+        data["last_check"] = {k: checks[-1].get(k) for k in ("at", "returncode", "expected_exit")}
+    if not args.pi and args.herdr is None:
+        if args.json:
+            print_json(data)
+        else:
+            print(f"{task_id} [{task['risk']}, {task['mode']}] {task['description']}\n{cwd} ({data['branch']} @ {data['head'][:12]})")
+            print(f"Check: {task.get('verify_cmd') or 'none'} (expected exit {task.get('verify_exit', 0)})")
+        return 0
+
+    client = "pi" if args.pi else args.herdr
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", client):
+        raise HarnessError("Use a Herdr client kind, not a shell command.")
+    env = {"AGENT_HARNESS_ROOT": str(root), "AGENT_HARNESS_TASK_ID": task_id,
+           "AGENT_HARNESS_SOURCE": str(SOURCE_ROOT), "AGENT_HARNESS_MODE": task["mode"]}
+    extra = []
+    if client == "pi":
+        extension = root / "mcp" / "pi-task.ts"
+        if not extension.is_file() or not (root / "bin" / "harness").is_file():
+            raise HarnessError("Run Harness setup or upgrade to install the Pi task extension.")
+        extra = ["--extension", str(extension)]
+    if args.pi:
+        if args.json:
+            raise HarnessError("Use --json without --pi for a non-interactive handoff.")
+        if not command_available("pi"):
+            raise HarnessError("Pi is not on PATH.")
+        return subprocess.run(["pi", *extra], cwd=cwd, env={**os.environ, **env}).returncode
+
+    if os.environ.get("HERDR_ENV") != "1":
+        raise HarnessError("Run --herdr from a Herdr pane, or use --pi in this terminal.")
+    name = "ah-" + hashlib.sha256(f"{root}/{task_id}".encode()).hexdigest()[:16]
+    with acquire_run_lock(root, task_id):
+        agents = herdr("agent", "list").get("agents")
+        if not isinstance(agents, list) or not all(isinstance(a, dict) for a in agents):
+            raise HarnessError("Could not identify the active Herdr agents.")
+        for live in agents:
+            if live.get("name") == name or live.get("cwd") == str(cwd):
+                raise HarnessError(f"Task already open. Inspect Herdr pane {live.get('pane_id', name)}.")
+        flags = [arg for key, value in env.items() for arg in ("--env", f"{key}={value}")]
+        workspace = herdr("workspace", "create", "--cwd", str(cwd), "--label", task_id, "--no-focus", *flags)
+        target = workspace.get("root_pane")
+        pane = target.get("pane_id") if isinstance(target, dict) else None
+        if not isinstance(pane, str) or not pane:
+            raise HarnessError("Herdr did not return a new pane. Inspect the workspace before retrying.")
+        try:
+            agent = herdr("agent", "start", name, "--kind", client, "--pane", pane, "--timeout", "30000",
+                          *(["--", *extra] if extra else [])).get("agent")
+        except HarnessError as exc:
+            raise HarnessError(f"Could not confirm {client} startup. Inspect Herdr pane {pane} before retrying.") from exc
+    if (not isinstance(agent, dict) or agent.get("pane_id") != pane or agent.get("agent") != client
+            or agent.get("name") != name or not isinstance(agent.get("cwd"), str) or expand(agent["cwd"]) != cwd):
+        raise HarnessError(f"Inspect Herdr pane {pane} before retrying. Client identity did not match.")
+    result = {"ok": True, "task_id": task_id, "client": client, "name": name, "pane": pane}
+    print_json(result) if args.json else print(f"Opened {task_id} in {pane}. Focus with: herdr agent focus {name}")
+    return 0
+
+
+def finish_checked(root: Path, args: argparse.Namespace) -> int:
+    task_id = args.task_id
+    task, cwd = session_checkout(root, task_id)
+    with acquire_run_lock(root, task_id):
+        path = task_dir(root, task_id)
+
+        def review_required() -> bool:
+            return any((path / item).exists() for item in ("reviews", "pr-review", "agent-runs", "orchestration/plan.json"))
+
+        if task.get("risk") != "green" or task.get("mode") != "run" or not task.get("verify_cmd") or review_required():
+            raise HarnessError("Use the full evidence and review workflow. --check is for direct green tasks with a saved check.")
+        evidence = path / "evidence.md"
+        if evidence.exists():
+            raise HarnessError("Existing evidence preserved. Use run-check and finish without --check.")
+        record = execute_check(root, task_id, task, [], 300, cwd=cwd)
+        if not record["passed"]:
+            raise HarnessError(f"Saved check failed (exit {record['returncode']}, expected {record['expected_exit']}). Task remains open.")
+        if review_required() or session_checkout(root, task_id) != (task, cwd) or strict_evidence_failures(root, task_id, task):
+            raise HarnessError("Task or checkout changed during verification. Rerun on the final files.")
+        text = evidence_text(argparse.Namespace(
+            task_id=task_id, content=None, summary="The saved check passed on the task checkout.",
+            positive_proof=f"Recorded exit {record['returncode']} at {record['at']}", positive_result="PASS",
+            negative_proof="No separate negative check recorded.", negative_result=None,
+            commands_run=record["command"], skipped_checks="Only the saved check was run by this command.",
+            diff_risk_notes="Direct green task. Review coverage outside the saved check separately.", memory_candidates=None))
+        assert_no_sensitive_text(root, text, "evidence")
+        with evidence.open("x") as stream:
+            stream.write(text + "\n")
+        return finish_task(argparse.Namespace(runtime_root=root, task_id=task_id, force=False, json=args.json))
+
 
 
 def agent_capabilities(args: argparse.Namespace) -> int:
@@ -4733,6 +4924,7 @@ def build_parser() -> argparse.ArgumentParser:
     start_p.add_argument("repo", nargs="?")
     start_p.add_argument("--prompt", required=True)
     start_p.add_argument("--task-id")
+    start_p.add_argument("--worktree", action="store_true", help="Also create the task checkout on agent/<task-id>")
     start_p.add_argument("--kind", default="general")
     start_p.add_argument("--risk", default="auto", choices=sorted(RISK_LEVELS))
     start_p.add_argument("--mode", default="run", choices=sorted(MODES))
@@ -4795,9 +4987,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     finish_p = sub.add_parser("finish", help="Finish a task after its evidence passes the doctor (--force records an unverified finish)")
     finish_p.add_argument("task_id", nargs="?", default="latest")
-    finish_p.add_argument("--force", action="store_true")
+    finish_mode = finish_p.add_mutually_exclusive_group()
+    finish_mode.add_argument("--force", action="store_true")
+    finish_mode.add_argument("--check", action="store_true", help="Run the saved check and finish a direct green task by explicit ID")
     finish_p.add_argument("--json", action="store_true")
     finish_p.set_defaults(func=finish_task)
+
+    session_p = sub.add_parser("session", help="Show a task handoff or open its checkout in Pi or Herdr")
+    session_p.add_argument("task_id")
+    launch = session_p.add_mutually_exclusive_group()
+    launch.add_argument("--pi", action="store_true", help="Run Pi in this terminal")
+    launch.add_argument("--herdr", nargs="?", const="pi", metavar="CLIENT", help="Open a background workspace in this Herdr session (default client: pi)")
+    session_p.add_argument("--json", action="store_true")
+    session_p.set_defaults(func=task_session)
 
     wt_p = sub.add_parser("worktree", help="Create a harness-managed git worktree for a task")
     wt_sub = wt_p.add_subparsers(dest="worktree_cmd", required=True)
