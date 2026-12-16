@@ -28,6 +28,125 @@ class AgentHarnessRegressionTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_asset_upgrade_preserves_user_files_and_old_receipts(self):
+        source = self.root / "source"
+        source.write_text("v1")
+        edited, other, mine = [self.root / name for name in ("edited", "other", "mine")]
+        mine.write_text("personal")
+        state = "assets.json"
+        agent_harness.install_asset_files(self.root, [(source, edited), (source, other)], state)
+        source.write_text("v2")
+        edited.write_text("personal")
+        result = agent_harness.install_asset_files(self.root, [(source, edited), (source, mine)], state)
+        self.assertEqual(result["skipped"], [str(edited), str(mine)])
+        agent_harness.restore_asset_files(self.root, state)
+        self.assertEqual([edited.read_text(), mine.read_text()], ["personal", "personal"])
+        self.assertFalse(other.exists())
+
+    def test_opencode_unknown_version_offers_both_manual_snippets(self):
+        path = self.root / "opencode.json"
+        for version in ("1.18.28", "unknown", "opencode v3.0.0"):
+            with patch.object(agent_harness, "run_text", return_value=subprocess.CompletedProcess([], 0, version)):
+                self.assertEqual(agent_harness.install_opencode_adapters(self.root, {})["status"], "skipped")
+        self.assertFalse(path.exists())
+        result = agent_harness.write_adapter_snippets(self.root, {"mcp": {"name": "demo"}})
+        self.assertIn("demo", json.loads(Path(result["opencode"]).read_text())["mcp"])
+        self.assertIn("demo", json.loads(Path(result["opencode_v2"]).read_text())["mcp"]["servers"])
+
+    def test_opencode_config_round_trip(self):
+        path = self.root / "opencode.json"
+        for major, version in [(1, "1.19.6"), (2, "opencode v2.5.1")]:
+            with self.subTest(version=version), patch.object(agent_harness, "run_text") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, version)
+                other = {"personal": {"type": "local", "command": ["example"]}}
+                original = {"mcp": other if major == 1 else {"servers": other}, "model": "mine"}
+                path.write_text(json.dumps(original))
+                receipt = {}
+                self.assertEqual(agent_harness.opencode_major(), major)
+                result = agent_harness.install_opencode_mcp(self.root, path, "demo", receipt, False, major)
+                self.assertTrue(result["ok"])
+                mcp = json.loads(path.read_text())["mcp"]
+                entry = (mcp if major == 1 else mcp["servers"])["demo"]
+                self.assertEqual("enabled" in entry, major == 1)
+                self.assertEqual(entry["environment"]["AGENT_HARNESS_ROOT"], str(self.root))
+                agent_harness.write_json(self.root / "state/adapters/opencode.json", receipt)
+                agent_harness.restore_opencode_adapters(self.root)
+                self.assertEqual(json.loads(path.read_text()), original)
+
+    def test_opencode_refuses_ambiguous_config_and_restores_only_its_own_entry(self):
+        path = self.root / "opencode.json"
+        receipt = {}
+        def install(force=False):
+            return agent_harness.install_opencode_mcp(self.root, path, "demo", receipt, force, 2)
+
+        with self.subTest(layout="V2"):
+            for existing in ("null", "{}", '{"mcp": []}', '{"mcp":{"servers":[]}}',
+                             '{"mcp":{"personal":{"type":"local"}}}', '{"mcp":{"servers":{"demo":{"custom":1}}}}'):
+                path.write_text(existing)
+                if existing == "{}":
+                    path.with_suffix(".jsonc").touch()
+                self.assertFalse(install()["ok"])
+                self.assertEqual(receipt, {})
+                self.assertEqual(path.read_text(), existing)
+                path.with_suffix(".jsonc").unlink(missing_ok=True)
+            os.utime(path, (0, 0))
+            self.assertTrue(install(True)["ok"])
+            self.assertTrue(install()["ok"])
+            agent_harness.write_json(self.root / "state/adapters/opencode.json", receipt)
+            agent_harness.write_json(agent_harness.config_path(self.root), {"workspace": "test"})
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent_harness.clean(argparse.Namespace(runtime_root=str(self.root), keep_days=30, keep_tasks=10, dry_run=False, json=True))
+            self.assertTrue(Path(receipt["previous"]).is_file())
+            agent_harness.restore_opencode_adapters(self.root)
+            self.assertEqual(json.loads(path.read_text()), json.loads(existing))
+            path.write_text("{}")
+            self.assertTrue(install()["ok"])
+            self.assertNotIn("previous", receipt)
+            agent_harness.write_json(self.root / "state/adapters/opencode.json", receipt)
+            agent_harness.restore_opencode_adapters(self.root)
+            self.assertEqual(json.loads(path.read_text()), {})
+            self.assertTrue(install()["ok"])
+            path.write_text(existing)
+            agent_harness.restore_opencode_adapters(self.root)
+            self.assertEqual(path.read_text(), existing)
+
+    def test_missing_open_code_backup_stops_restore(self):
+        path = self.root / "opencode.json"
+        path.write_text('{"mcp":{"demo":{"type":"local","command":["personal"]}}}')
+        receipt = {}
+        agent_harness.install_opencode_mcp(self.root, path, "demo", receipt, True, 1)
+        agent_harness.write_json(self.root / "state/adapters/opencode.json", receipt)
+        Path(receipt["previous"]).unlink()
+        with self.assertRaises(agent_harness.HarnessError):
+            agent_harness.restore_opencode_adapters(self.root)
+
+    def test_failed_plugin_write_keeps_mcp_restore_receipt(self):
+        directory = self.root / "opencode"
+        with patch.object(agent_harness, "opencode_major", return_value=2), \
+             patch.object(agent_harness, "opencode_config_dir", return_value=directory), \
+             patch.object(agent_harness, "install_bridge", side_effect=OSError("read-only")):
+            result = agent_harness.install_opencode_adapters(self.root, {"mcp": {"name": "demo"}})
+        self.assertEqual(result["plugin"]["status"], "failed")
+        agent_harness.restore_opencode_adapters(self.root)
+        self.assertNotIn("mcp", json.loads((directory / "opencode.json").read_text()))
+
+    def test_bridge_ownership_and_escaping(self):
+        for key, template in (("extension", "pi-extension.ts"), ("plugin", "opencode-plugin.mjs")):
+            root = self.root / 'personal "home"'
+            source = root / "mcp" / template
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes((PROJECT_ROOT / "runtime" / "mcp" / template).read_bytes())
+            dest = self.root / template
+            receipt = {}
+            self.assertTrue(agent_harness.install_bridge(root, dest, template, receipt, key)["ok"])
+            self.assertIn(json.dumps(str(root)), dest.read_text())
+            self.assertNotIn("__AGENT_HARNESS_ROOT__", dest.read_text())
+            self.assertTrue(agent_harness.owns_bridge(root, dest, template, receipt, key))
+            dest.write_text("// personal agent harness changes")
+            self.assertFalse(agent_harness.install_bridge(root, dest, template, receipt, key)["ok"])
+            self.assertFalse(agent_harness.owns_bridge(root, dest, template, receipt, key))
+            self.assertEqual(dest.read_text(), "// personal agent harness changes")
+
     def test_source_bundle_excludes_ignored_and_untracked_local_files(self):
         repo = init_repo(
             self.root / "repo",

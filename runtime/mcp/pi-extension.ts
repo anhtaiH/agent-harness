@@ -1,7 +1,7 @@
 /**
  * pi extension bridge for the Agent Harness pre-tool policy gate.
  *
- * Installed (with __AGENT_HARNESS_ROOT__ substituted) to
+ * Installed with the runtime path embedded at
  * ~/.pi/agent/extensions/agent-harness.ts by `agent-harness setup`.
  *
  * pi is YOLO-by-default and deliberately ships no permission prompts; its
@@ -11,19 +11,19 @@
  * It fails open on infrastructure errors and feature-detects the API so an
  * extension-API change degrades to a no-op instead of breaking pi.
  */
-export default function agentHarness(pi: any) {
+export default function agentHarness(pi) {
   const ROOT = "__AGENT_HARNESS_ROOT__";
   if (!pi || typeof pi.on !== "function") return;
 
-  pi.on("tool_call", async (event: any) => {
+  pi.on("tool_call", async (event, ctx) => {
     try {
       const { spawnSync } = await import("node:child_process");
       const toolName = String(event?.toolName ?? event?.name ?? event?.tool ?? "");
-      const args = event?.args ?? event?.params ?? {};
+      const args = event?.input ?? event?.args ?? event?.params ?? {};
       const payload = JSON.stringify({
         tool_name: toolName === "bash" ? "Bash" : toolName,
         tool_input: args,
-        cwd: process.cwd(),
+        cwd: ctx?.cwd ?? process.cwd(),
       });
       const result = spawnSync("python3", [`${ROOT}/hooks/pre-tool-policy.py`], {
         input: payload,
@@ -37,7 +37,7 @@ export default function agentHarness(pi: any) {
         if (!trimmed.startsWith("{")) continue;
         const data = JSON.parse(trimmed);
         const decision = data?.hookSpecificOutput?.permissionDecision;
-        if (decision === "deny") {
+        if (decision === "deny" || decision === "ask") {
           const reason = data.hookSpecificOutput.permissionDecisionReason || "Blocked by agent harness policy.";
           return { block: true, reason };
         }

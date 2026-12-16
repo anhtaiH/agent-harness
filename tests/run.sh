@@ -146,6 +146,7 @@ fi
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" pr-review synthesize pr-sample >/dev/null
 node "$RUNTIME/mcp/server.mjs" --self-test >/dev/null
 node "$ROOT/tests/mcp_profile_benchmark.mjs" >/dev/null
+node "$ROOT/tests/adapter_contracts.mjs"
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" metrics export >/dev/null
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" eval run all --no-record >/dev/null
 "$ROOT/bin/agent-harness" --runtime-root "$RUNTIME" upgrade --dry-run --json >/dev/null
@@ -240,7 +241,7 @@ printf '%s' 'must remain the only file' > "$POISON_CODEX_HOME/sentinel"
 printf '#!/usr/bin/env bash\ncase "$1" in --version) echo codex-test ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/codex"
 printf '#!/usr/bin/env bash\nif [ "$1" = "mcp" ]; then exit 0; fi\ncase "$1" in --version) echo claude-test ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/claude"
 printf '#!/usr/bin/env bash\ncase "$1" in --version) echo cursor-test ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/cursor-agent"
-printf '#!/usr/bin/env bash\ncase "$1" in --version) echo opencode-test ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/opencode"
+printf '#!/usr/bin/env bash\ncase "$1" in --version) echo 1.19.6 ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/opencode"
 printf '#!/usr/bin/env bash\ncase "$1" in --version) echo pi-test ;; *) exit 0 ;; esac\n' > "$FAKE_BIN/pi"
 chmod +x "$FAKE_BIN/codex" "$FAKE_BIN/claude" "$FAKE_BIN/cursor-agent" "$FAKE_BIN/opencode" "$FAKE_BIN/pi"
 
