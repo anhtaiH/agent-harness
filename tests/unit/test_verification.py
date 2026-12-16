@@ -251,15 +251,19 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(h.step_gate({"role": "qa"}, "QA: PASS\nQA: FAIL")[0])
         self.plan()
         original = self.peer
+        retries = {}
 
-        def reject_once(*args, **kwargs):
-            report = original(*args, **kwargs)
+        def reject_once(root, task_id, plan, step, agent, cwd, timeout, context, route):
+            if step["attempts"] and context:
+                retries[step["role"]] = context
+            report = original(root, task_id, plan, step)
             if report == "VERDICT: APPROVE" and self.calls.count("reviewer") == 1:
                 return "VERDICT: REQUEST-CHANGES"
             return report
 
         self.peer = reject_once
         self.assertTrue(self.run_plan()["finished"])
+        self.assertEqual(retries, {"worker": [f"review: {self.task}/orchestration/steps/review/final.md"]})
         for role in ("worker", "qa", "reviewer", "security"):
             self.assertEqual(self.calls.count(role), 2, role)
 
@@ -290,17 +294,25 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue(self.run_plan("--retry-blocked")["finished"])
         self.assertCountEqual(self.calls, ["worker", "qa", "reviewer", "security", "synthesizer"])
 
-    def test_legacy_approval_before_the_last_edit_is_stale(self):
+    def test_legacy_approvals_before_or_tied_with_a_retry_are_stale(self):
         self.plan()
         self.assertTrue(self.run_plan("--no-finish")["evidence_ok"])
         plan = h.load_plan(self.root, "demo")
+        tie = h.utc_now()
         for step in plan["steps"]:
+            if step["role"] == "qa":
+                step.update(attempts=2, finished_at=tie)
+            if step["role"] == "reviewer":
+                step["started_at"] = tie
             if step["role"] == "security":
                 step["started_at"] = "2020-01-01T00:00:00Z"
         h.save_plan(self.root, "demo", plan)
         self.calls.clear()
+        self.assertTrue(self.run_plan("--no-finish")["evidence_ok"])
+        self.assertCountEqual(self.calls, ["reviewer", "security", "synthesizer"])
+        self.calls.clear()
         self.assertTrue(self.run_plan()["finished"])
-        self.assertEqual(self.calls, ["security", "synthesizer"])
+        self.assertEqual(self.calls, [])
 
     def test_legacy_rehearsal_cannot_run_as_a_live_plan(self):
         self.plan()

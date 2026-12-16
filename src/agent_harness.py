@@ -148,8 +148,8 @@ class HarnessError(Exception):
     """User-facing harness failure."""
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def utc_now(timespec: str = "seconds") -> str:
+    return datetime.now(timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
 def expand(path: str | Path) -> Path:
@@ -3468,11 +3468,18 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
     normalize_steps(steps, len(steps) if args.max_steps is None else args.max_steps, manifest.get("risk", "auto"))
 
     # Pre-0.4 plans can keep an approval while a dependency is retried or after it ran again.
+    def needs_refresh(parent: dict[str, Any], started: str) -> bool:
+        finished = (parent.get("finished_at") or "").removesuffix("Z")
+        if parent["status"] != "done" or finished > started:
+            return True
+        # Old plans only recorded seconds. A tie with a retry cannot prove order.
+        return finished == started and "." not in started and parent["attempts"] > 1
+
     for step in steps:
         if step["status"] != "done":
             continue
-        parents = (by_id[dep] for dep in step["depends_on"])
-        if any(p["status"] != "done" or (p.get("finished_at") or "") > (step.get("started_at") or "") for p in parents):
+        started = (step.get("started_at") or "").removesuffix("Z")
+        if any(needs_refresh(by_id[dep], started) for dep in step["depends_on"]):
             for stale in downstream_ids(steps, step["id"]):
                 if by_id[stale]["status"] == "done":
                     by_id[stale]["status"] = "pending"
@@ -3527,7 +3534,7 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
                 step["route"] = route
             routes[step["id"]] = route
             step["status"] = "running"
-            step["started_at"] = utc_now()
+            step["started_at"] = utc_now("microseconds")
             ledger_fields = {"step": step["id"], "role": step["role"], "attempt": step["attempts"] + 1}
             if route:
                 ledger_fields["route"] = route
@@ -3536,7 +3543,7 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
 
         def run_one(step: dict[str, Any]) -> tuple[dict[str, Any], bool, str, str]:
             retry_context = []
-            if step["attempts"] > 0:
+            if step["role"] == "worker" and step["attempts"] > 0:
                 for other in steps:
                     prior = other.get("verdict")
                     if other["role"] in {"reviewer", "security", "qa"} and prior and prior != "dispatch-error" and not step_gate(other, prior)[0]:
@@ -3569,7 +3576,7 @@ def run_saved_plan(args: argparse.Namespace, root: Path, task_id: str, manifest:
         for step, passed, verdict, error in results:
             step["attempts"] += 1
             step["verdict"] = verdict
-            step["finished_at"] = utc_now()
+            step["finished_at"] = utc_now("microseconds")
             if passed:
                 step["status"] = "done"
                 orch_ledger(root, task_id, "step-done", step=step["id"], verdict=verdict)
